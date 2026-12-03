@@ -83,6 +83,8 @@
     // This reads the signed-in Patient first, then requests only that patient's matching Observations.
     // It reads client.patient.id for the search and the returned Patient fields for identity; the student should see identity even if observations fail.
     function loadPatientRecord(client) {
+      document.getElementById("signed-out").hidden = true;
+      document.getElementById("record").hidden = false;
       return client.patient.read().then(function (patient) {
         showIdentity(patient);
         document.getElementById("signed-out").hidden = true;
@@ -280,7 +282,10 @@
     function showError(error) {
       document.getElementById("loading").hidden = true;
       document.getElementById("signed-out").hidden = true;
-      document.getElementById("record").hidden = true;
+      document.getElementById("record").hidden = false;
+      document.getElementById("signed-out").hidden = true;
+      var identity = document.getElementById("identity");
+      if (!identity.textContent) identity.textContent = "Patient identity could not be loaded.";
       var node = document.getElementById("error");
       node.hidden = false;
       node.textContent = "We couldn't load your patient record. Please sign in again and try once more.";
