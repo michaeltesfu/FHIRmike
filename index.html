@@ -143,9 +143,9 @@
         }
       });
 
-      setResult("height-value", quantityText(byCode["8302-2"]));
-      setResult("hdl-value", quantityText(byCode["2085-9"]));
-      setResult("ldl-value", quantityText(byCode["13457-7"]));
+      setResult("height-value", quantityText(byCode["8302-2"]), observationDate(byCode["8302-2"]));
+      setResult("hdl-value", quantityText(byCode["2085-9"]), observationDate(byCode["2085-9"]));
+      setResult("ldl-value", quantityText(byCode["13457-7"]), observationDate(byCode["13457-7"]));
 
       var pressure = latest(observations.filter(function (item) { return observationCode(item) === "85354-9"; }));
       var pressureText = pressurePanelText(pressure);
