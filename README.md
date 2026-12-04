@@ -1,31 +1,41 @@
 # SMART Patient App
 
-A patient-facing SMART on FHIR app for GitHub Pages. The patient signs in against the SMART Health IT R4 sandbox. The app builds an International Patient Summary from that record and can create a SMART Health Link for it.
+A static, patient-facing SMART on FHIR app for GitHub Pages. It uses the SMART Health IT R4 sandbox and presents a **My Summary** page after sign-in.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `index.html` | App home and OAuth redirect target. Shows an International Patient Summary and can create a SMART Health Link. |
-| `launch.html` | Patient standalone launch. Calls `FHIR.oauth2.authorize()`. |
+| `index.html` | OAuth redirect target and My Summary page. Displays Patient details and selected Observation results, with consent-based sharing. |
+| `launch.html` | Starts SMART standalone patient sign-in. |
 | `health.html` | Static hosting smoke check. |
-| `.nojekyll` | Serves the files as-is on GitHub Pages. |
-| `README.md` | Publishing instructions and how to sign in. |
+| `.nojekyll` | Serves static files as-is on GitHub Pages. |
+
+## Available data
+
+The page reads the signed-in Patient and searches that patient's Observations for height (8302-2), blood pressure (85354-9 with components 8480-6 and 8462-4, or separate observations), HDL (2085-9), and LDL (13457-7). It displays patient identifiers and contact details when recorded. It does not request Conditions, AllergyIntolerance, MedicationRequest, Immunization, imaging, or other resource types; those sections are marked unavailable.
+
+The SMART Health Link share creates a FHIR R4 document Bundle from the Patient field allowlist and the results the patient selects. It encrypts the file with JWE and sends it to the public demo service at `api.vaxx.link`. The QR holds a SMART Health Link URI, not readable clinical values. The page asks for explicit consent and offers link expiry and revocation.
+
+This is a static demo integration, not a production service. The external demo service hosts the encrypted file and controls manifest behavior. Expiry, revocation, service availability, patient access management after the page is closed, and production privacy/compliance controls need deployment-specific validation. The Bundle is not claimed to conform to the International Patient Summary profile, and cross-vendor interoperability has not been tested.
 
 ## Publish and verify
 
-1. Put these files, including `.nojekyll`, at the root of a GitHub project repository and push them to `main`.
-2. In **Settings → Pages → Build and deployment**, select **Deploy from a branch**, then **main** and **/(root)**. Save.
-3. After deployment, open `launch.html` and sign in as a patient. The app opens `index.html` and shows the summary sections. **Create health link** encrypts the summary, hosts it on the public [SHL demo API](https://api.vaxx.link), and shows a QR code you can scan right away.
+1. Keep the static files at the repository root.
+2. In **Settings → Pages → Build and deployment**, choose **Deploy from a branch** and the root of the branch you intend to publish.
+3. Open `launch.html`, sign in as a patient, review My Summary, and test sharing only with non-production sandbox data.
 
-| Page | Default GitHub Pages URL |
+| Page | Default project-site URL |
 | --- | --- |
-| App, after sign-in | `https://<owner>.github.io/<repo>/` |
+| App after sign-in | `https://<owner>.github.io/<repo>/` |
 | Health check | `https://<owner>.github.io/<repo>/health.html` |
 | Patient sign-in | `https://<owner>.github.io/<repo>/launch.html` |
 
-These URLs assume a project site with the default domain. A repository named `<owner>.github.io` publishes at `https://<owner>.github.io/`, with the file paths directly under that root. [GitHub Pages setup](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+A repository named `<owner>.github.io` publishes at `https://<owner>.github.io/`.
 
-## Patient sign-in
+## Standards references
 
-`launch.html` starts a standalone launch at the [SMART Health IT R4 sandbox](https://launch.smarthealthit.org/). The scope includes `patient/Patient.read` plus the summary resources (AllergyIntolerance, Condition, MedicationRequest, Immunization, Observation). The sandbox does not implement `Patient/$summary`, so `index.html` assembles the [International Patient Summary](https://hl7.org/fhir/uv/ips/) in the browser. **Create health link** encrypts that document and hosts it on the public [SHL demo API](https://api.vaxx.link), then builds a [SMART Health Link](https://hl7.org/fhir/uv/smart-health-cards-and-links/links-specification.html) you can scan in the [viewer](https://viewer.tcpdev.org/). [HL7 SMART App Launch](https://hl7.org/fhir/smart-app-launch/app-launch.html)
+- [HL7 FHIR R4](https://hl7.org/fhir/R4/)
+- [SMART App Launch](https://hl7.org/fhir/smart-app-launch/app-launch.html)
+- [SMART Health Links specification](https://hl7.org/fhir/uv/smart-health-cards-and-links/links-specification.html)
+- [GitHub Pages setup](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
