@@ -62,7 +62,11 @@ function panelValue(o){if(!o)return null;var cs=o.component||[],s=cs.filter(func
 function separateValue(s,d){var sq=s&&s.valueQuantity,dq=d&&d.valueQuantity;if(!sq||sq.value==null||!dq||dq.value==null)return{text:"Not recorded",date:"",resources:[]};return{text:sq.value+"/"+dq.value+(sq.unit||sq.code?" "+(sq.unit||sq.code):""),date:date(s)||date(d),resources:[s,d],range:referenceRanges(s).concat(referenceRanges(d))};}
 // Reads the requested LOINC code from a component CodeableConcept.
 function hasCode(cc,c){return!!((cc&&cc.coding)||[]).filter(function(x){return x.system==="http://loinc.org"&&x.code===c;}).length;}
-// Displays blood pressure, date, and retains the source observations for the share.
+// Reads Observation.referenceRange text and its low/high Quantity values when provided.
+function referenceRanges(o){return(o&&o.referenceRange||[]).map(function(r){if(r.text)return r.text;var lo=!!(r.low&&r.low.value!=null),hi=!!(r.high&&r.high.value!=null);return lo||hi?[(lo?quantity({valueQuantity:r.low}):""),(hi?quantity({valueQuantity:r.high}):"")].filter(Boolean).join(" to "):"";}).filter(Boolean);}
+// Reads referenceRange fields for systolic and diastolic blood pressure components.
+function componentRanges(s,d){return referenceRanges(s).concat(referenceRanges(d));}
+// Displays blood pressure, date, and source reference ranges when available.
 function setPressure(v){var n=document.getElementById("blood-pressure-value");n.textContent=v.text;if(v.date){var d=document.createElement("span");d.className="date";d.textContent="Date: "+v.date;n.appendChild(d);}(v.range||[]).forEach(function(x){var r=document.createElement("span");r.className="date";r.textContent="Reference range: "+x;n.appendChild(r);});}
 // Reads Patient.birthDate to calculate completed years as of today; missing dates stay undocumented.
 function formatAge(b){if(!b)return"Not recorded";var p=b.split("-"),y=Number(p[0]),m=Number(p[1]||1)-1,d=Number(p[2]||1);if(!y)return"Not recorded";var t=new Date(),a=t.getFullYear()-y;if(t.getMonth()<m||(t.getMonth()===m&&t.getDate()<d))a--;return a+" years";}
