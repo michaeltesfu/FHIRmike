@@ -152,14 +152,32 @@
     var uuid = uuidFactory || function () { return globalThis.crypto.randomUUID(); };
     var keys = ["conditions", "allergies", "prescriptions", "reportedMeds", "encounters", "procedures", "observations", "reports"];
     if (includeImmunizations) keys.push("immunizations");
+    var contacts = (resourcesByKey.contacts && resourcesByKey.contacts.records || []).filter(function (resource) {
+      var relation = (resource.relationship || []).map(conceptText).join(" ").toLowerCase();
+      return /emergency|next of kin|next-of-kin/.test(relation);
+    });
     var original = [report.patient];
     keys.forEach(function (key) { original = original.concat((resourcesByKey[key] && resourcesByKey[key].records) || []); });
+    original = original.concat(contacts);
     var ids = new Map();
     original.forEach(function (resource) {
       if (resource && resource.resourceType) ids.set(resource.resourceType + "/" + (resource.id || ""), uuid());
     });
     var copied = original.filter(function (resource) { return resource && resource.resourceType; }).map(function (resource) {
       var copy = JSON.parse(JSON.stringify(resource));
+      if (resource.resourceType === "Patient") {
+        var name = (resource.name || []).find(function (candidate) { return candidate.use === "official"; }) || (resource.name || [])[0];
+        copy = { resourceType: "Patient", id: copy.id };
+        if (name) copy.name = [{ use: name.use, text: name.text, family: name.family, given: name.given }].map(function (n) { Object.keys(n).forEach(function (key) { if (n[key] === undefined) delete n[key]; }); return n; });
+        ["birthDate", "gender"].forEach(function (key) { if (resource[key]) copy[key] = resource[key]; });
+        copy.contact = (resource.contact || []).filter(function (contact) { return /emergency|next of kin|next-of-kin/i.test((contact.relationship || []).map(conceptText).join(" ")); }).map(function (contact) {
+          return { name: contact.name && { text: contact.name.text, family: contact.name.family, given: contact.name.given }, relationship: contact.relationship, telecom: (contact.telecom || []).filter(function (telecom) { return telecom.system === "phone"; }).map(function (telecom) { var phone = { system: "phone", value: telecom.value }; if (telecom.use) phone.use = telecom.use; return phone; }) };
+        });
+        if (!copy.contact.length) delete copy.contact;
+      } else if (resource.resourceType === "RelatedPerson") {
+        copy = { resourceType: "RelatedPerson", id: copy.id, patient: resource.patient, relationship: resource.relationship, name: resource.name && [{ text: typeof resource.name === "string" ? resource.name : resource.name.text || [resource.name.given || [], resource.name.family || ""].flat().join(" ").trim() }], telecom: (resource.telecom || []).filter(function (telecom) { return telecom.system === "phone"; }).map(function (telecom) { var phone = { system: "phone", value: telecom.value }; if (telecom.use) phone.use = telecom.use; return phone; }) };
+        Object.keys(copy).forEach(function (key) { if (copy[key] === undefined || (Array.isArray(copy[key]) && !copy[key].length)) delete copy[key]; });
+      }
       copy.id = ids.get(resource.resourceType + "/" + (resource.id || ""));
       walkReferences(copy, function (reference) {
         var key = normalizedReference(reference);
@@ -193,6 +211,11 @@
       section("Procedures", "47519-4", ofTypes("Procedure"), combinedState(["procedures"])),
       section("History of past illness", "11348-0", ofTypes("Encounter"), combinedState(["encounters"]))
     ];
+    var contactRows = ofTypes("RelatedPerson").concat(entries.filter(function (entry) { return entry.resource.resourceType === "Patient" && entry.resource.contact; }));
+    var emergencySection = { title: "Emergency contact", code: { text: "Emergency contact" } };
+    if (contactRows.length) emergencySection.entry = contactRows.map(function (entry) { return { reference: entry.fullUrl }; });
+    else emergencySection.emptyReason = { coding: [{ system: "http://terminology.hl7.org/CodeSystem/list-empty-reason", code: "unavailable", display: "No information available" }] };
+    sections.push(emergencySection);
     var notes = [];
     if (additions && additions.contact) notes.push("Patient-provided emergency contact: " + [additions.contact.name, additions.contact.relationship, additions.contact.telephone].filter(Boolean).join("; "));
     if (additions && additions.note) notes.push("Patient clarification (not clinician-verified): " + additions.note);

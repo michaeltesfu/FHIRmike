@@ -94,6 +94,12 @@ test('document Bundle clones resources, resolves UUID references, and respects i
     if (key !== 'patient') map[key].records.push(resource);
   });
   const patient = fixture.entry.find(entry => entry.resource.resourceType === 'Patient').resource;
+  patient.identifier = [{system: 'private-id', value: 'SECRET-ID'}];
+  patient.address = [{text: 'SECRET ADDRESS'}];
+  patient.contact = [
+    {relationship: [{text: 'General contact'}], name: {text: 'Do not share'}, telecom: [{system: 'phone', value: '111'}]},
+    {relationship: [{text: 'Emergency contact'}], name: {text: 'Share this contact'}, telecom: [{system: 'phone', value: '222'}, {system: 'email', value: 'private@example.test'}]}
+  ];
   let counter = 0;
   const uuid = () => `00000000-0000-4000-8000-${String(++counter).padStart(12, '0')}`;
   const original = JSON.stringify(fixture);
@@ -101,6 +107,13 @@ test('document Bundle clones resources, resolves UUID references, and respects i
   assert.deepEqual(Core.validateDocumentBundle(bundle), []);
   assert.equal(bundle.entry[0].resource.resourceType, 'Composition');
   assert.equal(bundle.entry.some(entry => entry.resource.resourceType === 'Immunization'), false);
+  const bundledPatient = bundle.entry.find(entry => entry.resource.resourceType === 'Patient').resource;
+  assert.equal(bundledPatient.identifier, undefined);
+  assert.equal(bundledPatient.address, undefined);
+  assert.equal(bundledPatient.contact.length, 1);
+  assert.equal(bundledPatient.contact[0].name.text, 'Share this contact');
+  assert.deepEqual(bundledPatient.contact[0].telecom, [{system: 'phone', value: '222'}]);
+  assert.doesNotMatch(JSON.stringify(bundle), /SECRET-ID|SECRET ADDRESS|Do not share|private@example\.test/);
   assert.equal(bundle.entry[0].resource.section.find(section => section.title === 'Immunizations').emptyReason.coding[0].code, 'withheld');
   assert.match(bundle.entry[0].resource.section.find(section => section.title === 'Patient-provided information').text.div, /&lt;verify&gt;/);
   assert.equal(JSON.stringify(fixture), original, 'source resources are not mutated');

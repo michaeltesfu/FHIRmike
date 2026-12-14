@@ -163,7 +163,7 @@
     }).join("");
   }
   function contactFromRecord() {
-    var patientContact = (data.patient.contact || []).find(function (c) { return c.name || c.telecom; });
+    var patientContact = (data.patient.contact || []).find(function (c) { return (c.name || c.telecom) && /emergency|next of kin|next-of-kin/i.test((c.relationship || []).map(C.conceptText).join(" ")); });
     if (patientContact) return { name: patientContact.name && (patientContact.name.text || [patientContact.name.given || [], patientContact.name.family || ""].flat().join(" ").trim()), relationship: C.conceptText(patientContact.relationship), telephone: ((patientContact.telecom || []).find(function (x) { return x.system === "phone"; }) || {}).value, source: "Clinical record · Patient contact" };
     var related = records("contacts").find(function (c) {
       var relation = (c.relationship || []).map(C.conceptText).join(" ").toLowerCase();
