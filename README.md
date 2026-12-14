@@ -1,31 +1,166 @@
-# SMART Patient App
+# EmergencyReady
 
-A patient-facing SMART on FHIR app for GitHub Pages. The patient signs in against the SMART Health IT R4 sandbox. The app builds an International Patient Summary from that record and can create a SMART Health Link for it.
+**Your health information. Ready when it matters.**
 
-## Files
+EmergencyReady is a static, patient-facing SMART on FHIR demonstration. It reads a patient's authorized FHIR R4 information, assembles a concise emergency report, lets the patient review and approve it, and can share an encrypted FHIR document through a SMART Health Link and QR code. A separate read-only page opens the report for a recipient without the patient's SMART session.
 
-| File | Purpose |
+This project is an information-sharing aid. It does not diagnose, recommend treatment, or determine emergency risk. Use only synthetic sandbox data.
+
+## Intended users
+
+- **Patient:** connects to a SMART sandbox, reviews a prepared emergency report, adds minimal patient-provided context, approves it, and creates a share link.
+- **Healthcare professional:** opens the patient's QR link and reads the intentionally shared document without signing into the patient's SMART session.
+
+## Features
+
+- SMART standalone patient launch and optional sandbox patient picker.
+- Patient-scoped FHIR R4 reads, with independent loading, empty, unavailable, failed, and partial states.
+- Pagination through same-server FHIR `next` links; records whose explicit patient reference identifies another patient are discarded.
+- Emergency overview for identity, allergies, conditions, medication records, and an available contact.
+- Expandable history, procedures, investigations, immunizations, and patient-provided notes.
+- Prescriptions are labeled as prescribed, not proof of current use; stopped orders are called out.
+- Patient review and explicit approval before encryption and link creation.
+- Browser-side JWE encryption, 24-hour SMART Health Link, QR code, a session-only disable control, and a separate read-only viewer.
+- Synthetic Alex Morgan fixture and dependency-free Node tests.
+
+## Technology and files
+
+No build step, application framework, or backend is used. The Pages site uses vanilla JavaScript and CSS, `fhirclient` 3.0.1, `jose` 4.15.5 (loaded on demand), and QRCodeJS 1.0.0.
+
+| Path | Purpose |
 | --- | --- |
-| `index.html` | App home and OAuth redirect target. Shows an International Patient Summary and can create a SMART Health Link. |
-| `launch.html` | Patient standalone launch. Calls `FHIR.oauth2.authorize()`. |
-| `health.html` | Static hosting smoke check. |
-| `.nojekyll` | Serves the files as-is on GitHub Pages. |
-| `README.md` | Publishing instructions and how to sign in. |
+| `index.html` | Patient dashboard, report preview, approval, and link creation |
+| `launch.html` | SMART standalone launch |
+| `launch/launch.html` | Optional SMART sandbox patient selector |
+| `core.js` | Defensive FHIR formatting and pagination helpers |
+| `app.js` | Patient FHIR reads, report rendering, document assembly, encryption, and QR generation |
+| `viewer.html`, `viewer.js` | Independent read-only SMART Health Link recipient experience |
+| `styles.css` | Responsive interface styles |
+| `fixtures/alex-morgan.json` | Fictional FHIR R4 collection for local review and tests; never loaded as live data |
+| `tests/core.test.cjs` | Built-in Node test suite |
+| `tests/shl.integration.cjs` | Opt-in integration check against the public SHL demo API; uploads only the synthetic fixture and removes the test link |
+| `prompts/observations-and-ui.md` | Archived prior assignment prompt; it describes an earlier narrower app |
+| `health.html` | Static hosting smoke check |
+| `.nojekyll` | Serves repository files without Jekyll processing |
 
-## Publish and verify
+## Run locally
 
-1. Put these files, including `.nojekyll`, at the root of a GitHub project repository and push them to `main`.
-2. In **Settings → Pages → Build and deployment**, select **Deploy from a branch**, then **main** and **/(root)**. Save.
-3. After deployment, open `launch.html` and sign in as a patient. The app opens `index.html` and shows the summary sections. **Create health link** encrypts the summary, hosts it on the public [SHL demo API](https://api.vaxx.link), and shows a QR code you can scan right away.
+Serve the repository over HTTP(S); browser OAuth and `crypto.subtle` do not work from `file://` URLs. For example, with Python installed:
 
-| Page | Default GitHub Pages URL |
+```sh
+python3 -m http.server 8000
+```
+
+Then visit `http://localhost:8000/`. A local SMART authorization callback will only work if the sandbox accepts that exact redirect URI. For a reproducible sandbox demonstration, deploy to GitHub Pages and register the Pages URL.
+
+Run the local tests with Node.js 18 or newer:
+
+```sh
+node --test tests/core.test.cjs
+```
+
+The live sharing API integration test uses only synthetic data and creates/deletes a temporary link:
+
+```sh
+node tests/shl.integration.cjs
+```
+
+## GitHub Pages deployment
+
+1. In **Settings → Pages**, choose **Deploy from a branch**, select `main`, and choose `/(root)`.
+2. Wait for the Pages deployment to finish. Check `https://michaeltesfu.github.io/FHIRmike/health.html` and then the app at `https://michaeltesfu.github.io/FHIRmike/`.
+3. Register the deployed `launch.html` / `index.html` redirect target with the SMART server or sandbox registration used for the demonstration. The callback URI is the full deployed URL ending in `/FHIRmike/index.html` for this project site.
+4. Start sign-in from the deployed `/FHIRmike/launch.html` page. For choosing one of the broader synthetic patient set, use `/FHIRmike/launch/launch.html` and allow the patient-browser popup.
+
+All application assets use relative paths so the site can live below `/FHIRmike/` rather than the domain root.
+
+## SMART launch and authorization
+
+The configured default issuer is the SMART Health IT R4 sandbox. `launch.html` constructs a sandbox simulation issuer using launch type `3` (patient standalone) and the sandbox's simulation configuration. The patient-picker page can set a selected patient in that simulation. A SMART Launcher-provided `iss` query parameter can override the default issuer.
+
+| Setting | Current value |
 | --- | --- |
-| App, after sign-in | `https://<owner>.github.io/<repo>/` |
-| Health check | `https://<owner>.github.io/<repo>/health.html` |
-| Patient sign-in | `https://<owner>.github.io/<repo>/launch.html` |
+| Issuer (`iss`) | `https://launch.smarthealthit.org/v/r4/sim/<encoded-simulation>/fhir` |
+| Client ID | `my_web_app` (public sandbox demonstration client) |
+| Client secret | None; no client secret is embedded in this browser app |
+| Redirect URI | Relative `index.html`, resolved by `fhirclient` to the deployed full callback URL |
+| Launch scopes | `launch/patient openid fhirUser` plus patient read scopes listed below |
+| Launch initiation | `FHIR.oauth2.authorize()` in `launch.html` or the patient picker |
+| Callback completion | `FHIR.oauth2.ready()` in `app.js` |
+| Token flow | Authorization code grant. `fhirclient` reads SMART server metadata and adds an S256 PKCE challenge when the server advertises support; actual sandbox negotiation has not been verified in this environment. |
 
-These URLs assume a project site with the default domain. A repository named `<owner>.github.io` publishes at `https://<owner>.github.io/`, with the file paths directly under that root. [GitHub Pages setup](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+The requested resource scopes are:
 
-## Patient sign-in
+```text
+patient/Patient.read
+patient/AllergyIntolerance.read
+patient/Condition.read
+patient/MedicationRequest.read
+patient/MedicationStatement.read
+patient/Encounter.read
+patient/Procedure.read
+patient/Observation.read
+patient/DiagnosticReport.read
+patient/Immunization.read
+patient/RelatedPerson.read
+```
 
-`launch.html` starts a standalone launch at the [SMART Health IT R4 sandbox](https://launch.smarthealthit.org/). The scope includes `patient/Patient.read` plus the summary resources (AllergyIntolerance, Condition, MedicationRequest, Immunization, Observation). The sandbox does not implement `Patient/$summary`, so `index.html` assembles the [International Patient Summary](https://hl7.org/fhir/uv/ips/) in the browser. **Create health link** encrypts that document and hosts it on the public [SHL demo API](https://api.vaxx.link), then builds a [SMART Health Link](https://hl7.org/fhir/uv/smart-health-cards-and-links/links-specification.html) you can scan in the [viewer](https://viewer.tcpdev.org/). [HL7 SMART App Launch](https://hl7.org/fhir/smart-app-launch/app-launch.html)
+The FHIR client persists OAuth state and its token response in browser `sessionStorage` for the authorization session. The application does not copy tokens into the report, query parameters, app-created storage, console output, or the SMART Health Link. The app signs out by clearing the current tab's session storage. This is a teaching sandbox client ID, not a production registration.
+
+## FHIR requests and report rules
+
+The app reads `client.patient.id` from authenticated SMART context and calls `client.patient.read()` for identity. It searches the following R4 resources with `patient=<authorized-id>&_count=100`, following server-provided `next` links:
+
+`AllergyIntolerance`, `Condition`, `MedicationRequest`, `MedicationStatement`, `Encounter`, `Procedure`, `Observation`, `DiagnosticReport`, `Immunization`, and `RelatedPerson`.
+
+These are read-only requests; the app never creates or updates resources on the FHIR server. Each category reports its own outcome. An empty search is not treated as a negative clinical finding. A failed or partial allergy read is clearly described as unavailable or incomplete, never “no known allergies.”
+
+Encounter selection is deliberately transparent: encounter type or class text/codes matching emergency, inpatient, hospital, admission, acute, or urgent are placed in the significant section. Other retrieved encounters remain accessible in a separate section. This rule can miss clinically meaningful encounters and does not assert a complete clinical history.
+
+Observation and DiagnosticReport resources are organized by FHIR category when available rather than filtered against a hard-coded disease-to-test recommendation list. The app shows supplied dates, quantities, units, and result components; it does not interpret results or claim a historical result is current. Conditions retain their recorded clinical status. Procedures are surfaced as significant when the source categorizes them as surgical or links them to a selected emergency or inpatient encounter; other procedures remain available separately. MedicationRequest status is shown, but a prescription is not represented as confirmation of use. MedicationStatement is labeled patient-reported only when its `informationSource` identifies the patient; otherwise it is labeled reported use with the source or missing reporter shown.
+
+Patient additions (emergency contact or a short clarification) are session-only, visibly marked patient-provided, and never written to a FHIR resource. They are lost when the page session ends. No clinical content is persisted by EmergencyReady.
+
+## Document and SMART Health Link workflow
+
+After explicit patient approval, the app clones the included FHIR resources, assigns document-local UUIDs, rewrites references that point to bundled resources, and creates a FHIR R4 `Bundle` of type `document` with a `Composition` first. It includes patient identity, problems, allergies, medication records, results, procedures, encounters, and immunizations when selected. Patient-provided additions are identified in a separate narrative section. The patient can exclude immunizations before approving.
+
+The current document is **not claimed to be IPS profile-conformant**. It has not been run through the HL7 IPS validator; terminology/profile constraints and an external validator remain to be checked. It is a document Bundle using IPS-related LOINC section codes, and the report UI explicitly retains its source limitations.
+
+The app creates a random 256-bit AES key, encrypts the FHIR document using JOSE compact JWE with `alg=dir` and `enc=A256GCM`, and uploads it to the existing public `https://api.vaxx.link` demonstration service. The share is configured to expire in 24 hours. The service's management token is held in JavaScript memory only and used by the **Disable this share link** action; it is never persisted or included in the QR link. The custom read-only viewer reads the key from the URL fragment and sends a SMART Health Link manifest request. The full create → upload → manifest → file retrieval → JWE decryption → revoke sequence was tested against the live service using only the Alex Morgan synthetic fixture. The complete QR link is sensitive to anyone who possesses it.
+
+This public demo service is not a production hosting recommendation. The integration test confirmed immediate deactivation and accepted an expiration setting; it did not wait 24 hours to observe expiry. Retention, access logging, size limits, service availability, and the browser's CORS behavior from the deployed Pages origin remain unverified. If the patient closes or reloads the page, the management token is lost, so the link then relies on the configured expiry. Do not use real patient information.
+
+## Synthetic fixture and testing
+
+`fixtures/alex-morgan.json` is a fictional FHIR collection containing example identity, allergy, conditions, medication records, encounter history, a procedure, observations, a diagnostic report, and an immunization. Its example values are illustrative and must not be treated as health guidance. It is intentionally not imported by the live SMART app.
+
+The 16 automated tests cover fixture structure, defensive patient-name handling, date/quantity display, patient-reference parsing, pagination, patient filtering, partial failure, cross-origin pagination rejection, encounter and procedure selection, medication provenance, missing/empty data, document Bundle references and excluded content, and invalid/expired SMART Health Links. The opt-in `node tests/shl.integration.cjs` test creates a temporary link, uploads the synthetic fixture, fetches and decrypts it, then disables it. These tests do not exercise the UI in a browser, the live sandbox OAuth flow, IPS conformance, real QR scanning, or deployed Pages hosting.
+
+### Manual demonstration sequence
+
+1. Open the GitHub Pages site and start the SMART sandbox launch.
+2. Authenticate using the sandbox's synthetic patient. If using the picker, select a patient and submit in its popup.
+3. Show the authorized patient context and per-resource retrieval states. Explain that an unavailable request is not shown as an empty or negative finding.
+4. Review allergy status, medication provenance, important conditions, encounters, procedures, and dated investigations.
+5. Add an optional emergency contact or short patient clarification and point out its patient-provided label.
+6. Read through the exact report and approve it.
+7. Create the encrypted link and show the QR. Explain that full link possession grants access, it is configured to expire in 24 hours, and the disable action is available while the patient page session remains open.
+8. Scan the code on a second device or open the link in a private browser window to check the read-only recipient experience. This step requires the live hosting API to return the expected SMART Health Link manifest and encrypted file.
+
+## Troubleshooting
+
+- **SMART sign-in returns an error:** verify the deployed callback URL registered with the SMART sandbox, the issuer, and the requested resource scopes. Reconnect after scope changes so the authorization grant includes them.
+- **A section says unavailable or could not be retrieved:** the sandbox may not support the resource or the grant may not include its read scope. Other categories remain available; do not interpret this state as no history.
+- **Patient picker popup does not open:** allow popups for the site. Its messages are accepted only from the configured patient-browser origin and the window opened by this page.
+- **Share link or viewer fails:** check browser connectivity and the demo server's current availability and CORS behavior from the deployed site. The API routes and JWE exchange were tested from Node; browser CORS and the visual QR flow still need a deployed browser test.
+- **QR does not appear:** copy the generated share URL if one is present; QRCodeJS must be reachable from its CDN.
+
+## Known limitations and remaining validation
+
+- Live SMART authorization, sandbox FHIR responses/pagination, and GitHub Pages deployment require a browser and have not been completed in this local implementation pass.
+- IPS conformance validation has not been run.
+- The vaxx.link create/upload/manifest/file/revoke routes and compact-JWE compatibility passed a synthetic integration test. Browser CORS from GitHub Pages, real QR scanning, and 24-hour time-based expiry remain unverified.
+- Browser UI/accessibility review, mobile viewport checks, and real QR scan are outstanding.
+- Static Pages has no secure database, synchronized profile, or link management. Session-only patient additions are not backed up. SMART client state is held by the FHIR client in session storage.
+- Use synthetic information only. A deployed public hosting service is not a production clinical sharing environment.

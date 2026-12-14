@@ -1,0 +1,111 @@
+(function () {
+  "use strict";
+  document.addEventListener("DOMContentLoaded", function () { openSharedReport().catch(showFailure); });
+
+  async function openSharedReport() {
+    var payload = EmergencyCore.decodeShlink(location.hash);
+    var jose = await import("https://cdn.jsdelivr.net/npm/jose@4.15.5/+esm");
+    var manifest = await requestManifest(payload.url);
+    var encrypted = await encryptedFile(manifest);
+    var decrypted = await jose.compactDecrypt(encrypted, EmergencyCore.decodeBase64url(payload.key));
+    var bundle;
+    try { bundle = JSON.parse(new TextDecoder().decode(decrypted.plaintext)); }
+    catch (_) { throw new Error("The shared document could not be read. Ask the patient to create a new link."); }
+    if (!bundle || bundle.resourceType !== "Bundle" || !Array.isArray(bundle.entry)) throw new Error("The shared document is not a FHIR document Bundle.");
+    render(bundle);
+  }
+
+  async function requestManifest(url) {
+    var response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ recipient: "Emergency department healthcare professional", embeddedLengthMax: 0 }), referrerPolicy: "no-referrer" });
+    if (!response.ok) throw new Error(response.status === 404 ? "This share link is no longer available." : "The hosting service could not retrieve this report. Try again later.");
+    return response.json();
+  }
+  async function encryptedFile(manifest) {
+    var file = manifest && manifest.files && manifest.files[0];
+    if (!file) throw new Error("The hosting service did not return a shared document.");
+    if (file.embedded) return typeof file.embedded === "string" ? file.embedded : JSON.stringify(file.embedded);
+    var locationUrl = file.location || file.url;
+    if (!locationUrl) throw new Error("The hosting service returned an unsupported file reference.");
+    var response = await fetch(locationUrl, { method: "GET", referrerPolicy: "no-referrer" });
+    if (!response.ok) throw new Error("The encrypted report could not be downloaded.");
+    return response.text();
+  }
+  function render(bundle) {
+    var entries = bundle.entry || [];
+    var composition = entries.length && entries[0].resource && entries[0].resource.resourceType === "Composition" ? entries[0].resource : entries.map(function (e) { return e.resource; }).find(function (r) { return r && r.resourceType === "Composition"; });
+    if (!composition) throw new Error("This document does not contain a summary composition.");
+    var patientRef = composition.subject && composition.subject.reference;
+    var patient = entries.map(function (e) { return e.resource; }).find(function (r) { return r && r.resourceType === "Patient" && ("urn:uuid:" + r.id === patientRef || "Patient/" + r.id === patientRef); });
+    if (!patient) throw new Error("The shared summary does not include patient identity information.");
+    var resources = entries.map(function (e) { return e.resource; }).filter(Boolean);
+    var name = EmergencyCore.displayName(patient);
+    document.getElementById("viewer-generated").textContent = composition.date ? "Generated " + EmergencyCore.dateLabel(composition.date) + " · " + composition.title : composition.title || "Generation date not recorded";
+    var groups = [
+      card("Patient", [record(name, [patient.birthDate ? "Date of birth: " + EmergencyCore.dateLabel(patient.birthDate) : "Date of birth not recorded", patient.gender && "Gender: " + patient.gender].filter(Boolean))], true),
+      card("Information availability", availabilityContent(composition), true),
+      card("Allergies & reactions", fromResources(resources, "AllergyIntolerance", allergy), true),
+      card("Medical conditions", conditionList(resources, "active"), true),
+      card("Resolved or unclassified conditions", conditionList(resources, "history"), false),
+      card("Medication information", fromResources(resources, ["MedicationRequest", "MedicationStatement"], medication), true),
+      card("Emergency contact", contactContent(patient, resources, composition), true),
+      card("Significant previous encounters", encounterList(resources, true), false),
+      card("Other encounters in the shared document", encounterList(resources, false), false),
+      card("Previous procedures", procedureList(resources, true), false),
+      card("Other procedures in shared document", procedureList(resources, false), false),
+      card("Investigations & results", fromResources(resources, ["Observation", "DiagnosticReport"], finding), false),
+      card("Immunizations", fromResources(resources, "Immunization", immunization), false),
+      card("Patient-provided information", fromNarrative(composition, "Patient-provided information"), false)
+    ];
+    var host = document.getElementById("viewer-content");
+    host.innerHTML = groups.join("");
+    document.getElementById("viewer-loading").hidden = true;
+    document.getElementById("viewer-report").hidden = false;
+  }
+  function card(title, content, open) { return '<details class="report-section" ' + (open ? "open" : "") + '><summary><span>' + escapeHtml(title) + '</span></summary><div class="report-content">' + (content || '<p class="empty">No information included.</p>') + '</div></details>'; }
+  function fromResources(resources, types, formatter) {
+    var accepted = Array.isArray(types) ? types : [types];
+    var list = resources.filter(function (r) { return accepted.indexOf(r.resourceType) >= 0; });
+    return list.map(formatter).join("");
+  }
+  function record(title, details) { return '<article class="clinical-item"><strong>' + escapeHtml(title) + '</strong>' + (details || []).map(function (text) { return '<p>' + escapeHtml(text) + '</p>'; }).join("") + '</article>'; }
+  function source(resource) { return [resource.resourceType, EmergencyCore.resultDate(resource) && EmergencyCore.dateLabel(EmergencyCore.resultDate(resource))].filter(Boolean).join(" · "); }
+  function allergy(r) { var reactions = (r.reaction || []).map(function (x) { return [(x.manifestation || []).map(EmergencyCore.conceptText).filter(Boolean).join(", "), x.severity && "Severity: " + x.severity].filter(Boolean).join(" · "); }).filter(Boolean).join("; "); return record(EmergencyCore.conceptText(r.code) || "Substance not recorded", [EmergencyCore.allergyEntryLabel(r), reactions && "Reaction: " + reactions, r.clinicalStatus && "Status: " + EmergencyCore.conceptText(r.clinicalStatus), source(r)].filter(Boolean)); }
+  function condition(r) { return record(EmergencyCore.conceptText(r.code) || "Condition not recorded", ["Status: " + (r.clinicalStatus ? EmergencyCore.conceptText(r.clinicalStatus) : "not recorded"), r.onsetDateTime && "Since " + EmergencyCore.dateLabel(r.onsetDateTime), source(r)].filter(Boolean)); }
+  function conditionList(resources, category) { var list = resources.filter(function (r) { return r.resourceType === "Condition" && (category === "active" ? EmergencyCore.conditionState(r) === "active" : EmergencyCore.conditionState(r) !== "active"); }); return list.map(condition).join("") || '<p class="empty">No conditions in this category were included.</p>'; }
+  function medication(r) { var info = EmergencyCore.medicationLabel(r); var dose = (r.dosageInstruction || r.dosage || []).map(function (d) { return d.text || [d.doseQuantity && EmergencyCore.quantityLabel(d.doseQuantity), d.route && EmergencyCore.conceptText(d.route)].filter(Boolean).join(" · "); }).filter(Boolean).join("; "); return record(info.name, [info.provenance, "Status: " + info.status, dose, source(r)].filter(Boolean)); }
+  function encounter(r) { return record((r.type || []).map(EmergencyCore.conceptText).filter(Boolean).join(", ") || (r.class && r.class.display) || "Encounter", [r.period && EmergencyCore.dateLabel(r.period.start || r.period.end), (r.reasonCode || []).map(EmergencyCore.conceptText).filter(Boolean).join(", ") || "Reason not recorded", r.status && "Status: " + r.status, source(r)].filter(Boolean)); }
+  function encounterList(resources, significant) { var list = resources.filter(function (r) { return r.resourceType === "Encounter" && EmergencyCore.encounterIsSignificant(r) === significant; }); return list.map(encounter).join("") || '<p class="empty">No encounters in this category were included.</p>'; }
+  function procedure(r) { return record(EmergencyCore.conceptText(r.code) || "Procedure not recorded", [r.performedDateTime ? EmergencyCore.dateLabel(r.performedDateTime) : "Date not recorded", r.status && "Status: " + r.status, source(r)].filter(Boolean)); }
+  function procedureList(resources, significant) { var encounters = resources.filter(function (r) { return r.resourceType === "Encounter"; }); return resources.filter(function (r) { return r.resourceType === "Procedure" && EmergencyCore.procedureIsSignificant(r, encounters) === significant; }).map(procedure).join("") || '<p class="empty">No procedures in this category were included.</p>'; }
+  function finding(r) { if (r.resourceType === "DiagnosticReport") return record(EmergencyCore.conceptText(r.code) || "Diagnostic report", [r.conclusion, r.status && "Status: " + r.status, source(r)].filter(Boolean)); var f = EmergencyCore.finding(r); return record(f.name, [f.value, f.date && EmergencyCore.dateLabel(f.date), f.source].filter(Boolean)); }
+  function immunization(r) { return record(EmergencyCore.conceptText(r.vaccineCode) || "Vaccine not recorded", [r.occurrenceDateTime && EmergencyCore.dateLabel(r.occurrenceDateTime), r.status && "Status: " + r.status, source(r)].filter(Boolean)); }
+  function fromNarrative(composition, title) { var section = (composition.section || []).find(function (s) { return s.title === title && s.text && s.text.div; }); if (!section) return ""; var parser = new DOMParser(); var doc = parser.parseFromString(section.text.div, "text/html"); return Array.from(doc.body.querySelectorAll("p")).map(function (p) { return record(title, [p.textContent]); }).join(""); }
+  function availabilityContent(composition) {
+    var notes = (composition.section || []).filter(function (section) { return section.title !== "Patient-provided information" && (section.emptyReason || section.text); }).map(function (section) {
+      var detail = [];
+      if (section.emptyReason && section.emptyReason.coding && section.emptyReason.coding[0]) detail.push(section.emptyReason.coding[0].display || "No information available");
+      if (section.text && section.text.div) { var doc = new DOMParser().parseFromString(section.text.div, "text/html"); detail.push(doc.body.textContent.trim()); }
+      return record(section.title || "Section", detail);
+    });
+    return notes.join("") || '<p class="empty">No retrieval exceptions were recorded in this document. The report may still be incomplete or out of date.</p>';
+  }
+  function contactContent(patient, resources, composition) {
+    var parts = [];
+    (patient.contact || []).forEach(function (contact) {
+      var name = contact.name && (contact.name.text || [Array.isArray(contact.name.given) ? contact.name.given.join(" ") : "", contact.name.family || ""].filter(Boolean).join(" "));
+      var phone = (contact.telecom || []).find(function (item) { return item.system === "phone"; });
+      if (name || phone) parts.push(record(name || "Name not recorded", [EmergencyCore.conceptText(contact.relationship), phone && phone.value, "Clinical record · Patient.contact"].filter(Boolean)));
+    });
+    resources.filter(function (resource) { return resource.resourceType === "RelatedPerson"; }).forEach(function (related) {
+      var relation = (related.relationship || []).map(EmergencyCore.conceptText).join(" ");
+      if (!/emergency|next of kin|next-of-kin/i.test(relation)) return;
+      var phone = (related.telecom || []).find(function (item) { return item.system === "phone"; });
+      parts.push(record(related.name || "Name not recorded", [relation, phone && phone.value, "Clinical record · RelatedPerson"].filter(Boolean)));
+    });
+    var patientProvided = fromNarrative(composition, "Patient-provided information");
+    if (patientProvided.includes("emergency contact")) parts.push(patientProvided);
+    return parts.join("") || '<p class="empty">Emergency contact information was not included in this report.</p>';
+  }
+  function showFailure(error) { document.getElementById("viewer-loading").hidden = true; document.getElementById("viewer-error").hidden = false; var message = error && error.message; document.getElementById("viewer-error-message").textContent = message || "The report could not be opened. Check the link and try again."; }
+  function escapeHtml(value) { return String(value == null ? "" : value).replace(/[&<>\"']/g, function (char) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[char]; }); }
+}());

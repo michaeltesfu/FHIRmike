@@ -3,22 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Choose a patient | SMART Patient App</title>
+  <title>Choose a sandbox patient | EmergencyReady</title>
+  <link rel="stylesheet" href="../styles.css">
   <script src="https://cdn.jsdelivr.net/npm/fhirclient@3.0.1/bundle/fhir-client.js"></script>
-  <style>
-    body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 40rem; line-height: 1.4; }
-    button { font: inherit; padding: 0.5rem 0.9rem; }
-    .error { color: #8a1f1f; }
-  </style>
 </head>
 <body>
-  <main>
-    <h1>Choose a patient</h1>
-    <p>Search the SMART sandbox and pick one sample patient. This app then signs in as that person.</p>
-    <p><button id="browse" type="button">Browse patients</button></p>
-    <p id="status"></p>
-    <p id="error" class="error"></p>
-    <p><a href="./">Back to the app</a></p>
+  <header class="topbar"><a class="brand" href="../"><span class="brand-mark">+</span> EmergencyReady</a><span class="tagline">Synthetic demonstration data</span></header>
+  <main class="shell">
+    <section class="panel welcome">
+      <div class="eyebrow">SMART Health IT · R4 sandbox</div>
+      <h1>Choose a sandbox patient.</h1>
+      <p>Open the synthetic patient browser, select one patient, and submit the selection to start a patient-scoped SMART sign-in.</p>
+      <p><button id="browse" class="button primary" type="button">Browse sandbox patients</button></p>
+      <p id="status" class="muted" aria-live="polite"></p>
+      <p id="error" class="notice error" aria-live="polite" hidden></p>
+      <p><a class="text-link" href="../">Back to EmergencyReady</a></p>
+    </section>
   </main>
   <script>
     var pickerOrigin = "https://patient-browser.smarthealthit.org";
@@ -42,8 +42,9 @@
       document.getElementById("status").textContent = "Pick one patient, then use the browser's submit button.";
       showError("");
 
+      var monitor;
       function onMessage(event) {
-        if (event.origin !== pickerOrigin || !event.data) {
+        if (event.origin !== pickerOrigin || event.source !== popup || !event.data || typeof event.data !== "object") {
           return;
         }
         if (event.data.type === "ready") {
@@ -58,33 +59,37 @@
         }
 
         window.removeEventListener("message", onMessage);
+        window.clearInterval(monitor);
         popup.close();
         document.getElementById("browse").disabled = false;
 
+        if (event.data.type === "close") {
+          document.getElementById("status").textContent = "Patient selection closed.";
+          return;
+        }
+
         var patientId = String(event.data.data || "").split(",")[0].trim();
-        if (!patientId) {
-          document.getElementById("status").textContent = "No patient selected.";
+        if (!/^[A-Za-z0-9.-]{1,64}$/.test(patientId)) {
+          document.getElementById("status").textContent = "No valid patient was selected.";
           return;
         }
         signInAs(patientId);
       }
 
       window.addEventListener("message", onMessage);
+      monitor = window.setInterval(function () {
+        if (popup.closed) {
+          window.clearInterval(monitor);
+          window.removeEventListener("message", onMessage);
+          document.getElementById("browse").disabled = false;
+          document.getElementById("status").textContent = "Patient selection closed.";
+        }
+      }, 500);
     }
 
     function signInAs(patientId) {
       document.getElementById("status").textContent = "Starting sign-in…";
-      // Name lookup is only so the page can say who was picked. Sign-in
-      // continues even if the open server does not answer.
-      fetch("https://r4.smarthealthit.org/Patient/" + encodeURIComponent(patientId))
-        .then(function (response) { return response.ok ? response.json() : null; })
-        .then(function (patient) {
-          if (patient) {
-            document.getElementById("status").textContent = "Signing in as " + formatName(patient) + "…";
-          }
-        })
-        .catch(function () {})
-        .then(function () { authorize(patientId); });
+      authorize(patientId);
     }
 
     function authorize(patientId) {
@@ -102,30 +107,18 @@
 
       FHIR.oauth2.authorize({
         clientId: "my_web_app",
-        scope: "launch/patient openid fhirUser patient/Patient.read patient/AllergyIntolerance.read patient/Condition.read patient/MedicationRequest.read patient/Immunization.read patient/Observation.read",
+        scope: "launch/patient openid fhirUser patient/Patient.read patient/AllergyIntolerance.read patient/Condition.read patient/MedicationRequest.read patient/MedicationStatement.read patient/Encounter.read patient/Procedure.read patient/Observation.read patient/DiagnosticReport.read patient/Immunization.read patient/RelatedPerson.read",
         redirectUri: "index.html",
         iss: sandboxIss
       }).catch(function (error) {
-        showError(error.message || String(error));
+        showError("The SMART sandbox could not start sign-in. Check the issuer and redirect URI, then try again.");
       });
     }
 
-    function formatName(patient) {
-      var names = Array.isArray(patient.name) ? patient.name : [];
-      var name = names.filter(function (item) { return item.use === "official"; })[0] || names[0];
-      if (!name) {
-        return "the selected patient";
-      }
-      if (name.text) {
-        return name.text;
-      }
-      var given = Array.isArray(name.given) ? name.given.join(" ") : "";
-      var family = name.family || "";
-      return (given + " " + family).trim() || "the selected patient";
-    }
-
     function showError(message) {
-      document.getElementById("error").textContent = message;
+      var node = document.getElementById("error");
+      node.textContent = message;
+      node.hidden = !message;
     }
   </script>
 </body>

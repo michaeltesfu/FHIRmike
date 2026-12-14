@@ -1,5 +1,7 @@
 # Student prompt — observations and UI
 
+> Archived assignment prompt for an earlier Patient + Observation-only version. It does not describe the current EmergencyReady resource set or workflow. See the repository README for the current application behavior.
+
 Paste everything under the line into an AI session that has this repo open. The app already signs in and shows the Patient. This prompt adds observation reads and a cleaner record page.
 
 Students must sign out and sign in again after the scope change, or the new read is rejected.

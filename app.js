@@ -1,0 +1,335 @@
+(function () {
+  "use strict";
+  var C = window.EmergencyCore;
+  var data = null;
+  var additions = { contact: null, note: "" };
+  var approved = false;
+  var shareSession = null;
+  var authReturn = new URLSearchParams(location.search).has("code") || new URLSearchParams(location.search).has("error") || new URLSearchParams(location.search).has("state");
+  var categories = [
+    ["allergies", "AllergyIntolerance"], ["conditions", "Condition"], ["prescriptions", "MedicationRequest"],
+    ["reportedMeds", "MedicationStatement"], ["encounters", "Encounter"], ["procedures", "Procedure"],
+    ["observations", "Observation"], ["reports", "DiagnosticReport"], ["immunizations", "Immunization"], ["contacts", "RelatedPerson"]
+  ];
+
+  document.addEventListener("DOMContentLoaded", start);
+  function start() {
+    if (new URLSearchParams(location.search).has("error")) return showAuthError("The SMART sign-in did not complete. Please try connecting again.");
+    if (!window.FHIR || !FHIR.oauth2) return;
+    FHIR.oauth2.ready().then(function (client) {
+      if (!client.patient || !client.patient.id) throw new Error("No patient context was provided by the SMART launch.");
+      return loadReport(client);
+    }).catch(function (error) {
+      if (authReturn) showAuthError(safeMessage(error));
+    });
+  }
+  function loadReport(client) {
+    document.getElementById("welcome").hidden = true;
+    document.getElementById("loading").hidden = false;
+    var patientId = String(client.patient.id);
+    return client.patient.read().then(function (patient) {
+      var resources = {};
+      categories.forEach(function (pair) { resources[pair[0]] = { state: "loading", records: [], count: 0 }; });
+      data = { patient: patient, patientId: patientId, resources: resources, generatedAt: new Date().toISOString() };
+      document.getElementById("loading").hidden = true;
+      document.getElementById("workspace").hidden = false;
+      document.getElementById("approve-check").disabled = true;
+      renderPatient();
+      return Promise.all(categories.map(function (pair) {
+        return loadCategory(client, pair[1], patientId).then(function (state) {
+          data.resources[pair[0]] = state;
+          renderPatient();
+        });
+      })).then(function () {
+        document.getElementById("approve-check").disabled = false;
+        renderPatient();
+      });
+    }).catch(function () {
+        document.getElementById("loading").hidden = true;
+        showAuthError("We could not read the patient record. Check the SMART connection and try again.");
+        document.getElementById("welcome").hidden = false;
+      });
+  }
+  function failed(error) {
+    var status = Number(error && (error.status || error.statusCode));
+    return { state: status === 404 ? "unavailable" : "failed", records: [], count: 0, message: status === 404 ? "This resource is not available from the connected server." : "This section could not be retrieved." };
+  }
+  function loadCategory(client, type, patientId) {
+    var path = type + "?patient=" + encodeURIComponent(patientId) + "&_count=100";
+    var serverUrl = client.serverUrl || (client.state && client.state.serverUrl);
+    return C.collectSearchPages(function (url) { return client.request(url); }, path, patientId, serverUrl, type).catch(failed);
+  }
+  function renderPatient() {
+    var patient = data.patient;
+    var name = C.displayName(patient);
+    document.getElementById("patient-name").textContent = name;
+    var age = C.ageFromDate(patient.birthDate);
+    document.getElementById("patient-meta").textContent = [patient.birthDate ? "Born " + C.dateLabel(patient.birthDate) : "Birth date not recorded", patient.gender || "Gender not recorded", age !== "" ? age + " years old" : ""].filter(Boolean).join(" · ");
+    document.getElementById("generated-at").textContent = "Prepared " + C.dateLabel(data.generatedAt);
+    renderReadiness();
+    renderReport("patient-report", false);
+    renderStates();
+  }
+  function records(key) { return (data.resources[key] && data.resources[key].records) || []; }
+  function status(key) { return data.resources[key] || { state: "failed", count: 0, message: "Section could not be retrieved." }; }
+  function renderReadiness() {
+    var keys = ["allergies", "conditions", "prescriptions"];
+    var issues = keys.filter(function (key) { return status(key).state !== "ok"; });
+    var contact = contactFromRecord();
+    var loading = categories.some(function (pair) { return status(pair[0]).state === "loading"; });
+    var message = loading ? "Preparing your emergency report" : issues.length ? "Some important sections could not be confirmed" : "Report prepared from available record information";
+    if (!contact && !additions.contact) message += " · Emergency contact not found";
+    document.getElementById("readiness").innerHTML = '<span class="ready-icon" aria-hidden="true">✓</span><div><strong>' + escapeHtml(message) + '</strong><p>Review sources and any missing information before sharing.</p></div>';
+  }
+  function renderReport(hostId, recipient) {
+    var patient = data.patient;
+    var contact = additions.contact || contactFromRecord();
+    var grouped = [
+      sectionCard("Allergies & reactions", allergyBody(), "allergies", true),
+      sectionCard("Medical conditions", conditionBody(), "conditions", true),
+      sectionCard("Medication information", medicationBody(), "medications", true),
+      sectionCard("Emergency contact", contact ? item(contact.name || "Name not recorded", [contact.relationship, contact.telephone, contact.source].filter(Boolean)) : '<p class="empty">Emergency contact information not available.</p>', "contact", true),
+      sectionCard("Significant previous encounters", encounterBody(), "encounters", false),
+      sectionCard("Previous procedures", procedureBody(), "procedures", false),
+      sectionCard("Investigations & results", investigationsBody(), "investigations", false),
+      sectionCard("Immunizations", listBody(records("immunizations"), function (r) { return item(C.conceptText(r.vaccineCode) || "Vaccine not recorded", [r.occurrenceDateTime && C.dateLabel(r.occurrenceDateTime), "Clinical record"].filter(Boolean)); }, "immunizations"), "immunizations", false),
+      sectionCard("Patient-provided information", additionsBody(), "patient-info", false)
+    ];
+    var target = document.getElementById(hostId);
+    target.innerHTML = '<article class="identity-card"><div class="eyebrow">Patient</div><h3>' + escapeHtml(C.displayName(patient)) + '</h3><p>' + escapeHtml(patient.birthDate ? "Date of birth: " + C.dateLabel(patient.birthDate) : "Date of birth not recorded") + '</p><p class="muted">Report generated ' + escapeHtml(C.dateLabel(data.generatedAt)) + '</p></article>' + grouped.join("");
+    if (recipient) target.querySelectorAll("input,textarea,button").forEach(function (node) { node.disabled = true; });
+  }
+  function sectionCard(title, body, key, open) {
+    return '<details class="report-section" ' + (open ? "open" : "") + '><summary><span>' + escapeHtml(title) + '</span><span class="section-meta">' + escapeHtml(sectionStatus(key)) + '</span></summary><div class="report-content">' + body + '</div></details>';
+  }
+  function sectionStatus(key) {
+    var map = { allergies: "allergies", conditions: "conditions", medications: "prescriptions", contact: "contacts", encounters: "encounters", procedures: "procedures", investigations: "observations", immunizations: "immunizations" };
+    if (key === "patient-info") return "patient-provided";
+    var s = status(map[key] || key);
+    if (s.state === "loading") return "Loading";
+    if (s.state === "failed" || s.state === "unavailable") return "Unavailable";
+    if (s.state === "partial") return "Partial";
+    if (s.count === 0) return "No entries returned";
+    return s.count + (s.count === 1 ? " entry" : " entries");
+  }
+  function sourceLine(resource) {
+    var date = C.resultDate(resource);
+    return [resource.resourceType || "Clinical record", date && C.dateLabel(date)].filter(Boolean).join(" · ");
+  }
+  function item(title, details) {
+    return '<article class="clinical-item"><strong>' + escapeHtml(title) + '</strong>' + (details || []).map(function (text) { return '<p>' + escapeHtml(text) + '</p>'; }).join("") + '</article>';
+  }
+  function listBody(list, formatter, key) {
+    if (!list.length && key && status(key).state === "loading") return '<p class="empty">Loading entries…</p>';
+    if (!list.length && key && status(key).state === "partial") return '<p class="notice">The server returned a partial result. Some records may be missing.</p>';
+    if (!list.length && key && (status(key).state === "failed" || status(key).state === "unavailable")) return '<p class="notice">This section could not be retrieved.</p>';
+    if (!list.length) return '<p class="empty">No entries returned from the clinical record.</p>';
+    return list.map(formatter).join("");
+  }
+  function allergyBody() {
+    var s = status("allergies");
+    if (s.state === "loading") return '<p class="empty">Loading allergy information…</p>';
+    if (s.state === "failed" || s.state === "unavailable") return '<p class="notice">Allergy information is unavailable. This is not evidence of no allergies.</p>';
+    if (!records("allergies").length) return '<p class="empty">No allergy entries were returned. This does not confirm no known allergies.</p>';
+    return records("allergies").map(function (r) {
+      var reaction = (r.reaction || []).map(function (x) { return [(x.manifestation || []).map(C.conceptText).filter(Boolean).join(", "), x.severity && "Severity: " + x.severity].filter(Boolean).join(" · "); }).filter(Boolean).join("; ");
+      return item(C.conceptText(r.code) || "Substance not recorded", [C.allergyEntryLabel(r), reaction && "Reaction: " + reaction, r.clinicalStatus && "Clinical status: " + C.conceptText(r.clinicalStatus), r.criticality && "Criticality recorded: " + r.criticality, sourceLine(r)].filter(Boolean));
+    }).join("");
+  }
+  function conditionBody() {
+    var s = status("conditions");
+    if (s.state === "loading") return '<p class="empty">Loading conditions…</p>';
+    if (!records("conditions").length && (s.state === "failed" || s.state === "unavailable")) return '<p class="notice">Condition information could not be retrieved.</p>';
+    var active = records("conditions").filter(function (r) { return C.conditionState(r) === "active"; });
+    var historical = records("conditions").filter(function (r) { return C.conditionState(r) === "historical"; });
+    var unknown = records("conditions").filter(function (r) { return C.conditionState(r) === "unclassified"; });
+    function format(r) { return item(C.conceptText(r.code) || "Condition name not recorded", ["Status: " + (r.clinicalStatus ? C.conceptText(r.clinicalStatus) : "not recorded"), r.onsetDateTime && "Since " + C.dateLabel(r.onsetDateTime), sourceLine(r)].filter(Boolean)); }
+    var main = active.length ? active.map(format).join("") : '<p class="empty">No conditions with an active status were returned.</p>';
+    var past = historical.concat(unknown);
+    return main + (past.length ? '<details class="other-history"><summary>Resolved or status not classified (' + past.length + ')</summary>' + past.map(format).join("") + '</details>' : '') + (s.state === "partial" ? '<p class="notice">Condition information is partial.</p>' : '');
+  }
+  function medicationBody() {
+    var meds = records("prescriptions").map(function (r) { return { resource: r, info: C.medicationLabel(r) }; }).concat(records("reportedMeds").map(function (r) { return { resource: r, info: C.medicationLabel(r) }; }));
+    if (!meds.length && status("prescriptions").state === "loading" && status("reportedMeds").state === "loading") return '<p class="empty">Loading medication information…</p>';
+    if (!meds.length) {
+      var a = status("prescriptions"), b = status("reportedMeds");
+      return (a.state !== "ok" || b.state !== "ok") ? '<p class="notice">Medication information is incomplete or unavailable.</p>' : '<p class="empty">No medication entries were returned.</p>';
+    }
+    return meds.map(function (m) {
+      var r = m.resource;
+      var directions = r.dosageInstruction || r.dosage || [];
+      var dosage = directions.map(function (d) { return d.text || [d.doseAndRate && d.doseAndRate[0] && d.doseAndRate[0].doseQuantity && C.quantityLabel(d.doseAndRate[0].doseQuantity), d.doseQuantity && C.quantityLabel(d.doseQuantity), d.route && C.conceptText(d.route), d.timing && d.timing.code && C.conceptText(d.timing.code)].filter(Boolean).join(" · "); }).filter(Boolean).join("; ");
+      return item(m.info.name, [m.info.provenance, "Status: " + m.info.status, dosage, sourceLine(r)].filter(Boolean));
+    }).join("");
+  }
+  function contactFromRecord() {
+    var patientContact = (data.patient.contact || []).find(function (c) { return c.name || c.telecom; });
+    if (patientContact) return { name: patientContact.name && (patientContact.name.text || [patientContact.name.given || [], patientContact.name.family || ""].flat().join(" ").trim()), relationship: C.conceptText(patientContact.relationship), telephone: ((patientContact.telecom || []).find(function (x) { return x.system === "phone"; }) || {}).value, source: "Clinical record · Patient contact" };
+    var related = records("contacts").find(function (c) {
+      var relation = (c.relationship || []).map(C.conceptText).join(" ").toLowerCase();
+      return (c.name || c.telecom) && /emergency|next of kin|next-of-kin/.test(relation);
+    });
+    if (!related) return null;
+    return { name: related.name || "Name not recorded", relationship: C.conceptText(related.relationship && related.relationship[0]), telephone: ((related.telecom || []).find(function (x) { return x.system === "phone"; }) || {}).value, source: "Clinical record · RelatedPerson" };
+  }
+  function encounterBody() {
+    if (status("encounters").state === "loading") return '<p class="empty">Loading encounter history…</p>';
+    var significant = records("encounters").filter(C.encounterIsSignificant);
+    var body = significant.map(function (r) { return item((r.type || []).map(C.conceptText).filter(Boolean).join(", ") || (r.class && r.class.display) || "Encounter", [r.period && C.dateLabel(r.period.start || r.period.end), (r.reasonCode || []).map(C.conceptText).filter(Boolean).join(", ") || "Reason not recorded", r.status && "Status: " + r.status, sourceLine(r)].filter(Boolean)); }).join("");
+    var other = records("encounters").filter(function (r) { return !C.encounterIsSignificant(r); });
+    var otherHtml = other.length ? '<details class="other-history"><summary>Other encounters (' + other.length + ') were not classified as emergency or inpatient by this selection rule</summary>' + other.map(function (r) { return item((r.type || []).map(C.conceptText).filter(Boolean).join(", ") || (r.class && r.class.display) || "Encounter", [r.period && C.dateLabel(r.period.start || r.period.end), sourceLine(r)].filter(Boolean)); }).join("") + '</details>' : "";
+    return (body || '<p class="empty">No encounters matching the transparent emergency or inpatient selection rule were returned.</p>') + otherHtml + '<p class="fineprint">This selection is rule-based, may miss important events, and is not a complete encounter history.</p>';
+  }
+  function procedureItem(r) { return item(C.conceptText(r.code) || "Procedure not named", [r.performedDateTime ? C.dateLabel(r.performedDateTime) : r.performedPeriod && C.dateLabel(r.performedPeriod.start), r.status && "Status: " + r.status, sourceLine(r)].filter(Boolean)); }
+  function procedureBody() {
+    if (status("procedures").state === "loading") return '<p class="empty">Loading procedure history…</p>';
+    var procedures = records("procedures");
+    var significant = procedures.filter(function (procedure) { return C.procedureIsSignificant(procedure, records("encounters")); });
+    var other = procedures.filter(function (procedure) { return !C.procedureIsSignificant(procedure, records("encounters")); });
+    var primary = significant.length ? significant.map(procedureItem).join("") : '<p class="empty">No procedure explicitly categorized as surgical or linked to a selected emergency or inpatient encounter was returned.</p>';
+    return primary + (other.length ? '<details class="other-history"><summary>Other procedures not classified by the available source context (' + other.length + ')</summary>' + other.map(procedureItem).join("") + '</details>' : '') + '<p class="fineprint">Classification uses the source category or encounter link when available; it may miss important procedures.</p>';
+  }
+  function investigationsBody() {
+    var observations = records("observations");
+    var reports = records("reports");
+    var resources = observations.concat(reports);
+    if (!resources.length && status("observations").state === "loading" && status("reports").state === "loading") return '<p class="empty">Loading investigation results…</p>';
+    if (!resources.length) {
+      if (status("observations").state !== "ok" || status("reports").state !== "ok") return '<p class="notice">Some investigation results could not be retrieved.</p>';
+      return '<p class="empty">No investigation results were returned.</p>';
+    }
+    resources.sort(function (a, b) { return new Date(C.resultDate(b) || 0) - new Date(C.resultDate(a) || 0); });
+    function renderItem(r) {
+      if (r.resourceType === "DiagnosticReport") return item(C.conceptText(r.code) || "Diagnostic report", [(r.conclusion || "Report conclusion not recorded"), r.status && "Status: " + r.status, sourceLine(r)].filter(Boolean));
+      var f = C.finding(r);
+      return item(f.name, [f.value, f.date && C.dateLabel(f.date), "Historical result · " + f.source].filter(Boolean));
+    }
+    function hasCategory(resource, term) { return (resource.category || []).map(C.conceptText).join(" ").toLowerCase().indexOf(term) >= 0; }
+    var vitals = observations.filter(function (r) { return hasCategory(r, "vital"); });
+    var labs = observations.filter(function (r) { return hasCategory(r, "laboratory"); });
+    var other = observations.filter(function (r) { return vitals.indexOf(r) < 0 && labs.indexOf(r) < 0; });
+    function group(label, entries) { return entries.length ? '<h3 class="result-group-title">' + escapeHtml(label) + '</h3>' + entries.map(renderItem).join("") : ""; }
+    return group("Vital sign observations", vitals) + group("Laboratory observations", labs) + group("Diagnostic reports", reports) + group("Other documented observations", other) + '<p class="fineprint">Grouped by FHIR source category when available. Historical values are not current vital signs or clinical recommendations.</p>';
+  }
+  function additionsBody() {
+    var parts = [];
+    if (additions.contact) parts.push(item(additions.contact.name || "Emergency contact", [additions.contact.relationship, additions.contact.telephone, "Patient-provided"].filter(Boolean)));
+    if (additions.note) parts.push(item("Patient clarification", [additions.note, "Patient-provided · Not clinician-verified"]));
+    return parts.join("") || '<p class="empty">No patient-provided additions.</p>';
+  }
+  function renderStates() {
+    var host = document.getElementById("resource-status");
+    host.innerHTML = '<h3>Information retrieval status</h3>' + categories.map(function (pair) {
+      var s = status(pair[0]);
+      var label = s.state === "ok" ? (s.count ? s.count + " record(s)" : "No records returned") : s.state === "partial" ? "Partial retrieval" : s.state === "unavailable" ? "Unavailable" : "Could not retrieve";
+      return '<span class="state-pill"><strong>' + escapeHtml(pair[1]) + ':</strong> ' + escapeHtml(label) + '</span>';
+    }).join("");
+  }
+  function setupActions() {
+    document.getElementById("sign-out").addEventListener("click", function (event) { event.preventDefault(); sessionStorage.clear(); location.href = "./"; });
+    document.getElementById("patient-additions").addEventListener("submit", function (event) {
+      event.preventDefault();
+      resetApproval("Your additions changed. Review the updated report and approve it again.");
+      var name = document.getElementById("contact-name").value.trim();
+      var relationship = document.getElementById("contact-relationship").value.trim();
+      var telephone = document.getElementById("contact-telephone").value.trim();
+      additions.contact = (name || relationship || telephone) ? { name: name, relationship: relationship, telephone: telephone, source: "Patient-provided" } : null;
+      additions.note = document.getElementById("patient-note").value.trim();
+      document.getElementById("addition-status").textContent = "Saved in this page session. These additions are not written to the clinical record or browser storage.";
+      renderReadiness(); renderReport("patient-report", false);
+    });
+    document.getElementById("patient-additions").addEventListener("input", function () { resetApproval("Your additions changed. Save them, review the updated report, and approve it again."); });
+    document.getElementById("include-immunizations").addEventListener("change", function () { resetApproval("Your sharing choices changed. Approve the report again before creating a link."); });
+    document.getElementById("approve-check").addEventListener("change", function (event) { document.getElementById("approve").disabled = !event.target.checked; });
+    document.getElementById("approve").addEventListener("click", function () {
+      if (!document.getElementById("approve-check").checked) return;
+      approved = true;
+      document.getElementById("share").disabled = false;
+      document.getElementById("approval-status").textContent = "Approved in this session. A new report requires a new approval.";
+      document.getElementById("share-status").textContent = "Report approved. Create a link when you are ready.";
+    });
+    document.getElementById("share").addEventListener("click", function () { if (approved) createShare().catch(function (error) { document.getElementById("share-status").textContent = safeMessage(error); }); });
+    document.getElementById("revoke-share").addEventListener("click", revokeShare);
+  }
+  function resetApproval(message) {
+    if (!approved) return;
+    approved = false;
+    document.getElementById("approve-check").checked = false;
+    document.getElementById("approve").disabled = true;
+    document.getElementById("share").disabled = true;
+    document.getElementById("approval-status").textContent = message;
+    document.getElementById("share-status").textContent = shareSession ? "Your current link remains active until it expires or you disable it below." : "No share link is currently active in this page session.";
+  }
+  document.addEventListener("DOMContentLoaded", setupActions);
+
+  function createShare() {
+    var statusNode = document.getElementById("share-status");
+    statusNode.textContent = "Building the approved FHIR document…";
+    var bundle = C.createDocumentBundle(data, data.resources, additions, document.getElementById("include-immunizations").checked);
+    var jose;
+    return import("https://cdn.jsdelivr.net/npm/jose@4.15.5/+esm").then(function (mod) {
+      jose = mod;
+      var keyBytes = crypto.getRandomValues(new Uint8Array(32));
+      var key = base64url(keyBytes);
+      return new jose.CompactEncrypt(new TextEncoder().encode(JSON.stringify(bundle))).setProtectedHeader({ alg: "dir", enc: "A256GCM", cty: "application/fhir+json" }).encrypt(keyBytes).then(function (jwe) { return { key: key, jwe: jwe }; });
+    }).then(function (encrypted) {
+      statusNode.textContent = "Creating the encrypted link on the demonstration hosting service…";
+      var exp = Math.floor(Date.now() / 1000) + 86400;
+      return fetch("https://api.vaxx.link/api/shl", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ exp: exp }) }).then(function (response) {
+        if (!response.ok) throw new Error("The link hosting service could not create a link. Try again later.");
+        return response.json();
+      }).then(function (shl) {
+        if (!shl.id || !shl.managementToken) throw new Error("The hosting service returned an incomplete link response.");
+        shareSession = { id: shl.id, managementToken: shl.managementToken, exp: exp };
+        return fetch("https://api.vaxx.link/api/shl/" + encodeURIComponent(shl.id) + "/file", { method: "POST", headers: { "content-type": "application/fhir+json", authorization: "Bearer " + shl.managementToken }, body: encrypted.jwe }).then(function (response) {
+          if (!response.ok) return deleteShareSession().then(function () { throw new Error("The encrypted report could not be uploaded. No share link was kept."); });
+          var payload = { url: "https://api.vaxx.link/api/shl/" + shl.id, key: encrypted.key, exp: exp, label: "EmergencyReady medical summary", v: 1 };
+          var shlink = "shlink:/" + base64url(JSON.stringify(payload));
+          var viewer = new URL("./viewer.html", location.href).href + "#" + shlink;
+          document.getElementById("share-link-label").hidden = false;
+          document.getElementById("share-link").value = viewer;
+          document.getElementById("share-help").hidden = false;
+          document.getElementById("share").disabled = true;
+          document.getElementById("revoke-share").hidden = false;
+          return drawQr(viewer).then(function () { statusNode.textContent = "Encrypted report uploaded. This link expires " + new Date(exp * 1000).toLocaleString() + ". You can disable it sooner below."; });
+        });
+      });
+    });
+  }
+  function revokeShare() {
+    var statusNode = document.getElementById("share-status");
+    if (!shareSession) return;
+    statusNode.textContent = "Disabling the share link…";
+    deleteShareSession().then(function () {
+      document.getElementById("share-link-label").hidden = true;
+      document.getElementById("share-help").hidden = true;
+      document.getElementById("revoke-share").hidden = true;
+      document.getElementById("qr").textContent = "";
+      document.getElementById("approve-check").checked = false;
+      document.getElementById("approve").disabled = true;
+      document.getElementById("share").disabled = true;
+      approved = false;
+      statusNode.textContent = "The share link has been disabled.";
+      document.getElementById("approval-status").textContent = "Approve the report again before creating another link.";
+    }).catch(function () { statusNode.textContent = "The hosting service could not confirm that the link was disabled. Treat the link as active until its expiry."; });
+  }
+  function deleteShareSession() {
+    if (!shareSession) return Promise.resolve();
+    var current = shareSession;
+    return fetch("https://api.vaxx.link/api/shl/" + encodeURIComponent(current.id), { method: "DELETE", headers: { authorization: "Bearer " + current.managementToken } }).then(function (response) {
+      if (!response.ok) throw new Error("The hosting service did not confirm link revocation.");
+      shareSession = null;
+    });
+  }
+  function drawQr(text) {
+    var qr = document.getElementById("qr");
+    qr.textContent = "";
+    if (!window.QRCode) return Promise.reject(new Error("The QR code library did not load. Your report link is available to copy."));
+    try { new QRCode(qr, { text: text, width: 250, height: 250, correctLevel: QRCode.CorrectLevel.M }); return Promise.resolve(); }
+    catch (error) { return Promise.reject(new Error("The QR code could not be created. You can copy the link instead.")); }
+  }
+  function base64url(value) { var bytes = typeof value === "string" ? new TextEncoder().encode(value) : value; var binary = ""; bytes.forEach(function (byte) { binary += String.fromCharCode(byte); }); return btoa(binary).replace(/=+$/g, "").replace(/\+/g, "-").replace(/\//g, "_"); }
+  function escapeHtml(value) { return String(value == null ? "" : value).replace(/[&<>\"']/g, function (char) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[char]; }); }
+  function safeMessage(error) { return (error && error.message && !/token|authorization code|secret/i.test(error.message) && error.message.length < 200) ? error.message : "Something went wrong. Check your connection and try again."; }
+  function showAuthError(message) { var node = document.getElementById("auth-error"); if (node) { node.textContent = message; node.hidden = false; } }
+}());
