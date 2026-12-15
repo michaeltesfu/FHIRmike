@@ -56,19 +56,22 @@
   }
   function relationshipText(concept) { return (Array.isArray(concept) ? concept : [concept]).map(Core.conceptText).filter(Boolean).join(", "); }
   function sourceKey(resourceType, id, index) { return resourceType + "/" + (id || "resource") + "#" + index; }
-  function securityCheck(resource, blocked) {
+  function securityDisposition(resource) {
+    var excluded = false;
+    var reasons = [];
     var labels = resource && resource.meta && resource.meta.security || [];
     labels.forEach(function (label) {
       var coding = label.coding || [];
-      if (!coding.length) { blocked.push(resource.resourceType + " has an unrecognized security label."); return; }
+      if (!coding.length) { excluded = true; reasons.push("unknown security label"); return; }
       coding.forEach(function (item) {
         var system = String(item.system || "").replace(/\/$/, "");
         var code = String(item.code || "").toUpperCase();
         if (system === "http://terminology.hl7.org/CodeSystem/v3-Confidentiality" && ["U", "L", "M", "N"].includes(code)) return;
-        if (system === "http://terminology.hl7.org/CodeSystem/v3-Confidentiality" && ["R", "V"].includes(code)) blocked.push(resource.resourceType + " carries a restricted confidentiality label.");
-        else blocked.push(resource.resourceType + " carries an unrecognized security label.");
+        excluded = true;
+        reasons.push(system === "http://terminology.hl7.org/CodeSystem/v3-Confidentiality" && ["R", "V"].includes(code) ? "restricted confidentiality label" : "unknown security label");
       });
     });
+    return { excluded: excluded, reason: Array.from(new Set(reasons)).join(" or ") };
   }
   function inspectExtensions(resource, notices, blocked) {
     function visit(node, path) {
@@ -80,9 +83,14 @@
     }
     visit(resource, "");
   }
-  function resourceProjection(resource, options, notices, blocked, contained) {
+  function resourceProjection(resource, options, notices, blocked, contained, securityExclusions, rootSourceKey) {
     if (!resource || !resource.resourceType) return null;
-    securityCheck(resource, blocked);
+    var security = securityDisposition(resource);
+    if (security.excluded) {
+      notices.push(resource.resourceType + " was excluded from the shared report because it carries a " + security.reason + ".");
+      if (contained && resource.id) securityExclusions.contained.add(rootSourceKey + "#" + resource.id);
+      return null;
+    }
     inspectExtensions(resource, notices, blocked);
     var fields = {
       Patient: ["name", "birthDate", "gender", "contact"],
@@ -99,7 +107,7 @@
     };
     var type = resource.resourceType;
     if (!fields[type]) {
-      if (contained && ["Medication", "Device", "Specimen", "Organization", "Practitioner", "PractitionerRole"].includes(type)) return projectDependency(resource, notices, blocked);
+      if (contained && ["Medication", "Device", "Specimen", "Organization", "Practitioner", "PractitionerRole"].includes(type)) return projectDependency(resource, notices, blocked, securityExclusions, rootSourceKey);
       return null;
     }
     var projected = { resourceType: type };
@@ -128,7 +136,7 @@
     if (unresolvedIdentityReference) { notices.push(type + " was excluded because a required patient or medication reference could not be resolved safely."); return null; }
     if (!contained) projected.id = "";
     if (resource.contained && resource.contained.length) {
-      projected.contained = resource.contained.map(function (child) { return resourceProjection(child, options, notices, blocked, true); }).filter(Boolean);
+      projected.contained = resource.contained.map(function (child) { return resourceProjection(child, options, notices, blocked, true, securityExclusions, rootSourceKey); }).filter(Boolean);
       if (!projected.contained.length) delete projected.contained;
     }
     if (type === "Patient") {
@@ -257,15 +265,20 @@
     if (value.resourceType === "Attachment" || Object.prototype.hasOwnProperty.call(value, "contentType") && (Object.prototype.hasOwnProperty.call(value, "data") || Object.prototype.hasOwnProperty.call(value, "url"))) return true;
     return Object.keys(value).some(function (key) { return key !== "meta" && key !== "text" && containsAttachment(value[key]); });
   }
-  function projectDependency(resource, notices, blocked) {
-    securityCheck(resource, blocked);
+  function projectDependency(resource, notices, blocked, securityExclusions, rootSourceKey) {
+    var security = securityDisposition(resource);
+    if (security.excluded) {
+      notices.push(resource.resourceType + " was excluded from the shared report because it carries a " + security.reason + ".");
+      if (resource.id) securityExclusions.contained.add(rootSourceKey + "#" + resource.id);
+      return null;
+    }
     inspectExtensions(resource, notices, blocked);
     var fields = { Medication: ["code", "form", "ingredient", "amount", "status"], Device: ["status", "type", "lotNumber", "serialNumber"], Specimen: ["type", "collection", "receivedTime", "condition"], Organization: ["active", "type", "name", "alias"], Practitioner: ["active", "name", "qualification"], PractitionerRole: ["active", "code", "specialty", "period"] }[resource.resourceType] || [];
     var excludedFields = Object.keys(resource).filter(function (field) { return !fields.includes(field) && !["resourceType", "id", "meta", "text", "contained", "extension", "modifierExtension"].includes(field); });
     if (excludedFields.length) notices.push(resource.resourceType + " dependency fields outside the reviewed sharing allowlist were excluded.");
     var out = { resourceType: resource.resourceType, id: resource.id };
     fields.forEach(function (field) { if (clean(resource[field])) out[field] = safeValue(resource[field], field); });
-    if (resource.contained && resource.contained.length) out.contained = resource.contained.map(function (item) { return projectDependency(item, notices, blocked); });
+    if (resource.contained && resource.contained.length) out.contained = resource.contained.map(function (item) { return projectDependency(item, notices, blocked, securityExclusions, rootSourceKey); }).filter(Boolean);
     if (resource.meta && resource.meta.security && resource.meta.security.length) out.meta = { security: safeValue(resource.meta.security, "security") };
     return out;
   }
@@ -288,7 +301,7 @@
     }
     return parsed;
   }
-  function withReferenceRewrite(resource, idMap, sourceFullUrls, notices, omittedType, keep, baseUrl) {
+  function withReferenceRewrite(resource, idMap, sourceFullUrls, notices, omittedType, keep, baseUrl, securityExclusions, rootSourceKey) {
     function visit(node, owner, path, parent, parentKey) {
       return rewriteVisit(node, owner, path, parent, parentKey);
     }
@@ -301,9 +314,13 @@
           var containedIds = new Set((owner.contained || []).map(function (item) { return item.id; }));
           if (!containedIds.has(original.slice(1))) {
             var containedPath = path.join(".");
+            var restrictedContained = securityExclusions.contained.has(rootSourceKey + "#" + original.slice(1));
             delete node.reference;
             notices.push(omittedType + " had a missing contained reference; the affected information was omitted.");
-            if (/medicationReference|(^|\.)(patient|subject)$|(^|\.)(hasMember)$/.test(containedPath) || omittedType === "DiagnosticReport" && /result/.test(containedPath)) keep.drop = "Required contained clinical dependency could not be resolved.";
+            if (/medicationReference|(^|\.)(patient|subject)$|(^|\.)(hasMember)$/.test(containedPath) || omittedType === "DiagnosticReport" && /result/.test(containedPath)) {
+              keep.drop = "Required contained clinical dependency could not be resolved.";
+              if (restrictedContained) keep.safetyBlock = "Excluding a restricted or unknown-security contained resource leaves a required clinical dependency unresolved.";
+            }
           }
         } else {
           var mapped = sourceFullUrls.get(original);
@@ -314,11 +331,15 @@
             var pathText = path.join(".");
             var isMedication = omittedType === "MedicationRequest" && /medicationReference/.test(pathText);
             var essential = isMedication && !keep.medicationCodeableConcept || /(^|\.)(patient|subject)$/.test(pathText) || /(^|\.)(hasMember)$/.test(pathText) || omittedType === "DiagnosticReport" && /result/.test(pathText);
+            var restrictedDependency = securityExclusions.resources.has(parsed && parsed.key) || securityExclusions.fullUrls.has(original);
             delete node.reference;
             if (node.display && (!parsed || !["Practitioner", "PractitionerRole", "Organization"].includes(parsed.type))) node.display = String(node.display);
             else delete node.display;
             notices.push(omittedType + " has an unresolved " + (parsed && parsed.type || "source") + " reference; the reference was omitted from the shared document.");
-            if (essential) keep.drop = "Required clinical dependency could not be resolved.";
+            if (essential) {
+              keep.drop = "Required clinical dependency could not be resolved.";
+              if (restrictedDependency) keep.safetyBlock = "Excluding a restricted or unknown-security resource leaves a required clinical dependency unresolved.";
+            }
           }
         }
         if (!Object.keys(node).length && parent) { if (Array.isArray(parent)) parent.splice(parentKey, 1); else delete parent[parentKey]; return; }
@@ -372,6 +393,7 @@
     var notices = [];
     var blocked = [];
     var contactLabels = [];
+    var securityExclusions = { resources: new Set(), fullUrls: new Set(), contained: new Set() };
     var options = { confirmedContacts: choices.confirmedContacts || [], includePatientProvidedContact: true, includeMrn: choices.includeMrn === true, includeImmunizations: choices.includeImmunizations !== false, additions: additions || {}, contactLabels: contactLabels };
     var input = [{ resource: report.patient, fullUrl: "", key: "patient", uuidKey: "Patient/patient" }];
     Object.keys(TYPE_KEYS).forEach(function (type) {
@@ -396,7 +418,11 @@
         return;
       }
       if (source.id) originals.set(key, source);
-      var resource = resourceProjection(source, options, notices, blocked, false);
+      if (securityDisposition(source).excluded) {
+        securityExclusions.resources.add(key);
+        if (item.fullUrl) securityExclusions.fullUrls.add(item.fullUrl);
+      }
+      var resource = resourceProjection(source, options, notices, blocked, false, securityExclusions, key);
       if (!resource) { if (!TYPE_KEYS[source.resourceType]) notices.push(source.resourceType + " was not included because its resource type is outside the approved sharing policy."); return; }
       resource.id = uuid("resource:" + item.uuidKey);
       var newId = resource.id;
@@ -407,8 +433,9 @@
     });
     var ready = [];
     projected.forEach(function (item) {
-      var localChoices = { medicationCodeableConcept: item.resource.medicationCodeableConcept, drop: "" };
-      withReferenceRewrite(item.resource, idMap, sourceFullUrls, notices, item.resource.resourceType, localChoices, report.serverUrl);
+      var localChoices = { medicationCodeableConcept: item.resource.medicationCodeableConcept, drop: "", safetyBlock: "" };
+      withReferenceRewrite(item.resource, idMap, sourceFullUrls, notices, item.resource.resourceType, localChoices, report.serverUrl, securityExclusions, item.key);
+      if (localChoices.safetyBlock) blocked.push(localChoices.safetyBlock);
       if (localChoices.drop) notices.push(item.resource.resourceType + " was excluded because " + localChoices.drop);
       else ready.push(item);
     });

@@ -73,16 +73,32 @@ test('attachment without reviewable structured results blocks sharing', () => {
   map.reports.records = [{resourceType: 'DiagnosticReport', id: 'd', subject: {reference: 'Patient/p1'}, status: 'final', code: {text: 'Scan'}, presentedForm: [{contentType: 'application/pdf', data: 'SECRET'}]}];
   assert.throws(() => Sharing.createDocumentBundle({patient: patient(), generatedAt: '2026-12-14'}, map, {}, {}, ids()), /omission could make the report misleading/);
 });
-test('modifier extensions and restricted or unknown security labels fail closed', () => {
-  for (const resource of [
-    {resourceType: 'Condition', id: 'c', subject: {reference: 'Patient/p1'}, modifierExtension: [{url: 'urn:unknown', valueBoolean: true}]},
-    {resourceType: 'Observation', id: 'o', subject: {reference: 'Patient/p1'}, meta: {security: [{coding: [{system: 'http://terminology.hl7.org/CodeSystem/v3-Confidentiality', code: 'R'}]}]}},
-    {resourceType: 'Condition', id: 'u', subject: {reference: 'Patient/p1'}, meta: {security: [{coding: [{system: 'urn:unknown', code: 'X'}]}]}}
+test('restricted, very-restricted, and unknown security labels exclude only that resource with a visible notice', () => {
+  for (const [id, label] of [
+    ['restricted', {coding: [{system: 'http://terminology.hl7.org/CodeSystem/v3-Confidentiality', code: 'R'}]}],
+    ['very-restricted', {coding: [{system: 'http://terminology.hl7.org/CodeSystem/v3-Confidentiality', code: 'V'}]}],
+    ['unknown', {coding: [{system: 'urn:unknown', code: 'X'}]}]
   ]) {
-    const map = {}; for (const key of Object.values(Sharing.TYPE_KEYS)) map[key] = {state: 'ok', records: []};
-    map[Sharing.TYPE_KEYS[resource.resourceType]].records = [resource];
-    assert.throws(() => Sharing.createDocumentBundle({patient: patient(), generatedAt: '2026-12-14'}, map, {}, {}, ids()), /blocked by a privacy\/security review requirement/);
+    const {bundle} = make([
+      {resourceType: 'Condition', id, subject: {reference: 'Patient/p1'}, code: {text: 'Private condition'}, meta: {security: [label]}},
+      {resourceType: 'Condition', id: 'safe-condition', subject: {reference: 'Patient/p1'}, code: {text: 'Asthma'}}
+    ]);
+    assert.equal(all(bundle, 'Condition').length, 1);
+    assert.equal(shared(bundle, 'Condition').code.text, 'Asthma');
+    assert.deepEqual(Sharing.validateDocumentBundle(bundle), []);
+    assert.match(shared(bundle, 'Composition').section.find(s => s.title === 'Sharing scope and omissions').text.div, /Condition was excluded.*(?:security|confidentiality) label/);
   }
+});
+test('an essential result dependency on a security-excluded resource blocks the entire share', () => {
+  assert.throws(() => make([
+    {resourceType: 'Observation', id: 'restricted-result', subject: {reference: 'Patient/p1'}, status: 'final', code: {text: 'Sensitive result'}, meta: {security: [{coding: [{system: 'http://terminology.hl7.org/CodeSystem/v3-Confidentiality', code: 'R'}]}]}},
+    {resourceType: 'DiagnosticReport', id: 'report', subject: {reference: 'Patient/p1'}, status: 'final', code: {text: 'Lab report'}, result: [{reference: 'Observation/restricted-result'}]}
+  ]), /Excluding a restricted or unknown-security resource leaves a required clinical dependency unresolved/);
+});
+test('modifier extensions retain their existing fail-closed behavior', () => {
+  const map = {}; for (const key of Object.values(Sharing.TYPE_KEYS)) map[key] = {state: 'ok', records: []};
+  map.conditions.records = [{resourceType: 'Condition', id: 'c', subject: {reference: 'Patient/p1'}, modifierExtension: [{url: 'urn:unknown', valueBoolean: true}]}];
+  assert.throws(() => Sharing.createDocumentBundle({patient: patient(), generatedAt: '2026-12-14'}, map, {}, {}, ids()), /blocked by a privacy\/security review requirement/);
 });
 test('clinically meaningful medication, allergy, condition and observation fields survive projection', () => {
   const resources = [
