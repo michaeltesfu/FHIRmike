@@ -20,6 +20,24 @@ test('source resources are immutable and the projection is a distinct object gra
   assert.equal(JSON.stringify(source), original);
   assert.notEqual(shared(bundle, 'Observation'), source);
 });
+test('shared report includes significant and potentially relevant encounters but omits routine encounters with a notice', () => {
+  const significant = {resourceType: 'Encounter', id: 'e-emergency', status: 'finished', class: {code: 'EMER', display: 'Emergency'}, subject: {reference: 'Patient/p1'}};
+  const potential = {resourceType: 'Encounter', id: 'e-reason', status: 'finished', class: {code: 'AMB', display: 'Ambulatory'}, reasonCode: [{text: 'Chest discomfort'}], subject: {reference: 'Patient/p1'}};
+  const routine = {resourceType: 'Encounter', id: 'e-routine', status: 'finished', class: {code: 'AMB', display: 'Ambulatory'}, type: [{text: 'Routine follow-up'}], subject: {reference: 'Patient/p1'}};
+  const sourceSnapshot = JSON.stringify([significant, potential, routine]);
+  const {bundle} = make([significant, potential, routine]);
+  const included = all(bundle, 'Encounter');
+  assert.equal(included.length, 2);
+  assert.ok(included.some(r => r.class && r.class.code === 'EMER'));
+  assert.ok(included.some(r => r.reasonCode && r.reasonCode[0].text === 'Chest discomfort'));
+  assert.doesNotMatch(JSON.stringify(bundle), /Routine follow-up|e-routine/);
+  assert.equal(JSON.stringify([significant, potential, routine]), sourceSnapshot);
+  const composition = shared(bundle, 'Composition');
+  const omitted = composition.section.find(section => section.title === 'Other retrieved encounters not included');
+  assert.match(omitted.text.div, /1 retrieved routine encounter/);
+  assert.match(omitted.text.div, /Source FHIR records were not changed/);
+  assert.equal(composition.section.find(section => section.title === 'History of past illness').entry.length, 2);
+});
 test('Patient keeps name, DOB and gender but excludes identifiers and addresses by default', () => {
   const {bundle} = make(); const p = shared(bundle, 'Patient');
   assert.equal(Core.displayName(p), 'Ari Patient'); assert.equal(p.birthDate, '1980-02-03'); assert.equal(p.gender, 'female');
@@ -115,7 +133,7 @@ test('clinically meaningful medication, allergy, condition and observation field
 });
 test('all primary resource IDs are replaced and retained internal references resolve', () => {
   const resources = [
-    {resourceType: 'Encounter', id: 'e1', status: 'finished', subject: {reference: 'Patient/p1'}},
+    {resourceType: 'Encounter', id: 'e1', status: 'finished', class: {code: 'EMER'}, subject: {reference: 'Patient/p1'}},
     {resourceType: 'Condition', id: 'c1', subject: {reference: 'Patient/p1'}, encounter: {reference: 'Encounter/e1'}, code: {text: 'Asthma'}}
   ];
   const {bundle} = make(resources);

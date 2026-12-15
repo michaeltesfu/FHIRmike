@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const Core = require('../core.js');
 
 test('medication categories separate active, discontinued, and patient-reported records without asserting use', () => {
@@ -57,6 +58,21 @@ test('encounter classification uses explicit emergency, inpatient, and acute doc
   assert.equal(Core.encounterIsSignificant(ambiguous), false);
 });
 
+test('encounters are divided into significant, potentially relevant, and routine using recorded indicators', () => {
+  const activeCondition = {resourceType: 'Condition', id: 'c1', clinicalStatus: {coding: [{code: 'active'}]}, code: {text: 'Asthma'}};
+  const significant = {class: {code: 'EMER'}};
+  const withReason = {class: {code: 'AMB'}, reasonCode: [{text: 'Chest discomfort'}]};
+  const withDiagnosis = {class: {code: 'AMB'}, diagnosis: [{condition: {reference: 'Condition/c1'}}]};
+  const withHospitalization = {class: {code: 'AMB'}, hospitalization: {dischargeDisposition: {text: 'Home'}}};
+  const routine = {class: {code: 'AMB'}, type: [{text: 'Routine follow-up'}]};
+  assert.equal(Core.encounterClassification(significant, []).category, 'significant');
+  assert.equal(Core.encounterClassification(withReason, []).category, 'potential');
+  assert.equal(Core.encounterClassification(withDiagnosis, [activeCondition]).category, 'potential');
+  assert.match(Core.encounterClassification(withDiagnosis, [activeCondition]).indicators.join(', '), /linked to an active recorded condition/);
+  assert.equal(Core.encounterClassification(withHospitalization, []).category, 'potential');
+  assert.equal(Core.encounterClassification(routine, []).category, 'routine');
+});
+
 test('encounter details show documented date, type, reason, diagnosis, and disposition only', () => {
   const condition = {resourceType: 'Condition', id: 'c1', code: {text: 'Pneumonia'}};
   const encounter = {
@@ -110,13 +126,22 @@ test('investigation associations use documented condition and result names and s
   assert.equal(custom.associations[0].association, 'Custom');
 });
 
-test('investigation results distinguish recent, historical, undated, and future dates without saying current', () => {
-  const asOf = '2026-03-31T12:00:00Z';
-  assert.match(Core.resultRecency({effectiveDateTime: '2026-03-20'}, asOf), /^Recent result/);
-  assert.equal(Core.resultRecency({effectiveDateTime: '2025-01-01'}, asOf), 'Historical result');
-  assert.equal(Core.resultRecency({}, asOf), 'Date not recorded');
-  assert.equal(Core.resultRecency({effectiveDateTime: '2027-01-01'}, asOf), 'Future-dated result');
-  assert.doesNotMatch(Core.resultRecency({effectiveDateTime: '2026-03-20'}, asOf), /current/i);
+test('investigation groups retain older results and order each group newest first without age labels', () => {
+  const diabetes = {resourceType: 'Condition', code: {text: 'Diabetes'}};
+  const old = {resourceType: 'Observation', id: 'old', code: {text: 'HbA1c'}, effectiveDateTime: '2018-03-01'};
+  const recent = {resourceType: 'Observation', id: 'recent', code: {text: 'HbA1c'}, effectiveDateTime: '2026-03-20'};
+  const otherOld = {resourceType: 'Observation', id: 'other-old', code: {text: 'CBC'}, effectiveDateTime: '2017-01-01'};
+  const otherNew = {resourceType: 'Observation', id: 'other-new', code: {text: 'CBC'}, effectiveDateTime: '2025-01-01'};
+  const groups = Core.investigationGroups([old, recent, otherOld, otherNew], [], [diabetes]);
+  assert.deepEqual(groups.associations[0].results.map(r => r.id), ['recent', 'old']);
+  assert.deepEqual(groups.other.map(r => r.id), ['other-new', 'other-old']);
+  assert.deepEqual(groups.all.map(r => r.id), ['recent', 'other-new', 'old', 'other-old']);
+  assert.equal(groups.recency, undefined);
+  assert.equal(Core.resultRecency, undefined);
+  for (const file of ['app.js', 'viewer.js']) {
+    const source = fs.readFileSync(require.resolve('../' + file), 'utf8');
+    assert.doesNotMatch(source, /Recent result|Historical result|90 days/);
+  }
 });
 
 test('result summary includes units, reference ranges, and interpretations when present', () => {
@@ -135,4 +160,53 @@ test('vital-sign observations are excluded from query, report grouping, and resu
   assert.equal(Core.isVitalSignObservation(vital), true);
   const groups = Core.investigationGroups([vital, lab], [], [], '2026-03-31');
   assert.deepEqual(groups.all, [lab]);
+});
+
+test('Observation search filters vital signs client-side when the exclusion modifier is supported', async () => {
+  const calls = [];
+  const result = await Core.loadObservationSearch(async url => {
+    calls.push(url);
+    return {resourceType: 'Bundle', type: 'searchset', entry: [
+      {resource: {resourceType: 'Observation', id: 'vital', subject: {reference: 'Patient/p1'}, category: [{coding: [{system: 'http://terminology.hl7.org/CodeSystem/observation-category', code: 'vital-signs'}]}]}},
+      {resource: {resourceType: 'Observation', id: 'lab', subject: {reference: 'Patient/p1'}, category: [{coding: [{system: 'http://terminology.hl7.org/CodeSystem/observation-category', code: 'laboratory'}]}]}}
+    ]};
+  }, 'p1', 'https://fhir.example/r4');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /category:not=/);
+  assert.deepEqual(result.records.map(r => r.id), ['lab']);
+  assert.equal(result.state, 'ok');
+});
+
+test('Observation search retries without an unsupported modifier and filters vitals while preserving pagination and patient filtering', async () => {
+  const calls = [];
+  const result = await Core.loadObservationSearch(async url => {
+    calls.push(url);
+    if (url.includes('category:not=')) { const error = new Error('Unsupported search modifier'); error.status = 400; throw error; }
+    if (url.includes('page=2')) return {resourceType: 'Bundle', type: 'searchset', entry: [
+      {resource: {resourceType: 'Observation', id: 'other-patient', subject: {reference: 'Patient/p2'}, code: {text: 'Other patient'}}},
+      {resource: {resourceType: 'Observation', id: 'older-lab', subject: {reference: 'Patient/p1'}, code: {text: 'Creatinine'}, effectiveDateTime: '2020-01-01'}}
+    ]};
+    return {resourceType: 'Bundle', type: 'searchset', entry: [
+      {resource: {resourceType: 'Observation', id: 'fallback-vital', subject: {reference: 'Patient/p1'}, category: [{coding: [{system: 'http://terminology.hl7.org/CodeSystem/observation-category', code: 'vital-signs'}] }]}},
+      {resource: {resourceType: 'Observation', id: 'lab', subject: {reference: 'Patient/p1'}, code: {text: 'Glucose'}}}
+    ], link: [{relation: 'next', url: 'https://fhir.example/r4/Observation?patient=p1&page=2'}]};
+  }, 'p1', 'https://fhir.example/r4');
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0].includes('category:not='));
+  assert.ok(calls[1].includes('Observation?patient=p1') && !calls[1].includes('category:not='));
+  assert.deepEqual(result.records.map(r => r.id), ['lab', 'older-lab']);
+  assert.equal(result.pages, 2);
+  assert.equal(result.count, 2);
+});
+
+test('Observation retrieval reports failure when both modifier and fallback searches fail', async () => {
+  const result = await Core.loadObservationSearch(async url => {
+    const error = new Error(url.includes('category:not=') ? 'Unsupported modifier' : 'Server unavailable');
+    error.status = url.includes('category:not=') ? 400 : 503;
+    throw error;
+  }, 'p1', 'https://fhir.example/r4');
+  assert.equal(result.state, 'failed');
+  assert.equal(result.count, 0);
+  assert.match(result.message, /could not be retrieved/);
+  assert.doesNotMatch(result.message, /no entries|no results/);
 });

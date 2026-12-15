@@ -396,14 +396,25 @@
     var securityExclusions = { resources: new Set(), fullUrls: new Set(), contained: new Set() };
     var options = { confirmedContacts: choices.confirmedContacts || [], includePatientProvidedContact: true, includeMrn: choices.includeMrn === true, includeImmunizations: choices.includeImmunizations !== false, additions: additions || {}, contactLabels: contactLabels };
     var input = [{ resource: report.patient, fullUrl: "", key: "patient", uuidKey: "Patient/patient" }];
+    var routineEncounterCount = 0;
+    var routineEncounterNotice = "";
+    var sourceConditions = resourcesByKey.conditions && resourcesByKey.conditions.records || [];
     Object.keys(TYPE_KEYS).forEach(function (type) {
       if (type === "Immunization" && !options.includeImmunizations) return;
       var key = TYPE_KEYS[type];
       ((resourcesByKey[key] && resourcesByKey[key].records) || []).forEach(function (resource, index) {
+        if (type === "Encounter") {
+          var classification = Core.encounterClassification(resource, sourceConditions);
+          if (classification.category === "routine") { routineEncounterCount++; return; }
+        }
         if (type === "RelatedPerson" && !isExplicitContact(resource.relationship) && !options.confirmedContacts.includes(sourceKey(type, resource.id, 0))) return;
         input.push({ resource: resource, fullUrl: resource.fullUrl || "", key: key, uuidKey: resource.fullUrl || (resource.id ? type + "/" + resource.id : type + "/" + key + "#" + index) });
       });
     });
+    if (routineEncounterCount) {
+      routineEncounterNotice = routineEncounterCount + " retrieved routine encounters were not included in the shared emergency report because they had no documented emergency/inpatient indicator, reason, diagnosis, hospitalization details, or link to an active recorded condition. Source FHIR records were not changed.";
+      notices.push(routineEncounterNotice);
+    }
     input.forEach(function (item) { inspectExtensions(item.resource, notices, blocked); });
     var projected = [];
     var sourceFullUrls = new Map();
@@ -471,6 +482,7 @@
     else contactSection.emptyReason = { coding: [{ system: "http://terminology.hl7.org/CodeSystem/list-empty-reason", code: "unavailable", display: "No eligible or patient-confirmed contact was included" }] };
     if (contactLabels.length) contactSection.text = { status: "generated", div: "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>" + escapeXhtml(contactLabels.map(function (contact) { return contact.name + " — " + contact.relationship + " · " + contact.source + " · " + contact.confirmation; }).join("; ")) + "</p></div>" };
     sections.push(contactSection);
+    if (routineEncounterNotice) sections.push({ title: "Other retrieved encounters not included", code: { text: "Other retrieved encounters not included" }, text: { status: "generated", div: "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>" + escapeXhtml(routineEncounterNotice) + "</p></div>" } });
     if (options.notes && options.notes.length) sections.push({ title: "Clinical notes included", code: { text: "Reviewed clinical notes" }, text: { status: "generated", div: "<div xmlns=\"http://www.w3.org/1999/xhtml\">" + options.notes.map(function (note) { return "<p><b>" + escapeXhtml(note.sourceType + (note.date ? " · " + note.date : "")) + ":</b> " + escapeXhtml(note.text) + "</p>"; }).join("") + "</div>" } });
     var patientEntry = entryList.find(function (entry) { return entry.resource.resourceType === "Patient"; });
     var additionsNarrative = [];

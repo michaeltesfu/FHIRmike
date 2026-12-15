@@ -62,13 +62,10 @@
     return { state: status === 404 ? "unavailable" : "failed", records: [], count: 0, message: status === 404 ? "This resource is not available from the connected server." : "This section could not be retrieved." };
   }
   function loadCategory(client, type, patientId) {
-    var path = type === "Observation" ? C.observationSearchPath(patientId) : type + "?patient=" + encodeURIComponent(patientId) + "&_count=100";
     var serverUrl = client.serverUrl || (client.state && client.state.serverUrl);
-    return C.collectSearchPages(function (url) { return client.request(url); }, path, patientId, serverUrl, type).then(function (result) {
-      if (type !== "Observation") return result;
-      var records = result.records.filter(function (resource) { return !C.isVitalSignObservation(resource); });
-      return Object.assign({}, result, { records: records, count: records.length });
-    }).catch(failed);
+    if (type === "Observation") return C.loadObservationSearch(function (url) { return client.request(url); }, patientId, serverUrl);
+    var path = type + "?patient=" + encodeURIComponent(patientId) + "&_count=100";
+    return C.collectSearchPages(function (url) { return client.request(url); }, path, patientId, serverUrl, type).catch(failed);
   }
   function renderPatient() {
     refreshPreview();
@@ -153,6 +150,7 @@
       sectionCard("Medication information", medicationBody(), "medications", true),
       sectionCard("Emergency contact", contact ? item(contact.name || "Name not recorded", [contact.relationship, contact.telephone, contact.source].filter(Boolean)) : '<p class="empty">Emergency contact information not available.</p>', "contact", true),
       sectionCard("Significant previous encounters", encounterBody(), "encounters", false),
+      plainSection("Other retrieved encounters not included", compositionNarrative("Other retrieved encounters not included"), false),
       sectionCard("Previous procedures", procedureBody(), "procedures", false),
       sectionCard("Investigations & results", investigationsBody(), "investigations", false),
       sectionCard("Immunizations", listBody(records("immunizations"), function (r) { return item(C.conceptText(r.vaccineCode) || "Vaccine not recorded", [r.occurrenceDateTime && C.dateLabel(r.occurrenceDateTime), "Clinical record"].filter(Boolean)); }, "immunizations"), "immunizations", false),
@@ -280,11 +278,12 @@
   }
   function encounterBody() {
     if (status("encounters").state === "loading") return '<p class="empty">Loading encounter history…</p>';
-    var significant = records("encounters").filter(C.encounterIsSignificant);
-    var body = significant.map(function (r) { var detail = C.encounterDetails(r, records("conditions")); return item(detail.significance + " · " + detail.type, [detail.date, "Reason: " + detail.reason, "Associated diagnosis: " + detail.diagnosis, "Outcome/disposition: " + detail.outcome, "Status: " + detail.status].filter(Boolean)); }).join("");
-    var other = records("encounters").filter(function (r) { return !C.encounterIsSignificant(r); });
-    var otherHtml = other.length ? '<details class="other-history"><summary>Other encounters (' + other.length + ') were not classified as emergency or inpatient by this selection rule</summary>' + other.map(function (r) { return item((r.type || []).map(C.conceptText).filter(Boolean).join(", ") || (r.class && r.class.display) || "Encounter", [r.period && C.dateLabel(r.period.start || r.period.end), sourceLine(r)].filter(Boolean)); }).join("") + '</details>' : "";
-    return (body || '<p class="empty">No encounters matching the transparent emergency or inpatient selection rule were returned.</p>') + otherHtml + '<p class="fineprint">This selection is rule-based, may miss important events, and is not a complete encounter history.</p>';
+    var encounters = records("encounters"), conditions = records("conditions");
+    function rows(category) { return encounters.filter(function (r) { return C.encounterClassification(r, conditions).category === category; }).map(function (r) { var classification = C.encounterClassification(r, conditions), detail = C.encounterDetails(r, conditions); return item(detail.significance + " · " + detail.type, [detail.date, "Reason: " + detail.reason, "Associated diagnosis: " + detail.diagnosis, "Outcome/disposition: " + detail.outcome, "Status: " + detail.status, classification.indicators.length ? "Documented indicators: " + classification.indicators.join(", ") : ""].filter(Boolean)); }).join(""); }
+    var significant = rows("significant") || '<p class="empty">No encounters with the documented emergency, inpatient, hospitalization, acute-event, or urgent-care indicators were included.</p>';
+    var potential = rows("potential");
+    var additional = potential ? '<details class="other-history"><summary>Potentially relevant, unclassified encounters (' + encounters.filter(function (r) { return C.encounterClassification(r, conditions).category === "potential"; }).length + ')</summary><p class="fineprint">Included because the source records a reason, diagnosis, hospitalization details, or association with an active recorded condition. This rule may miss clinically important events.</p>' + potential + '</details>' : '';
+    return significant + additional + '<p class="fineprint">Selection uses documented record indicators only. It is not a clinical inference and does not identify every potentially important encounter. Routine encounters are not included in the shared report by default.</p>';
   }
   function procedureItem(r) { var detail = C.procedureDetails(r, records("encounters"), records("conditions")); return item(detail.name, [detail.date, r.status ? "Status: " + r.status : "Status not recorded", "Reason: " + detail.reason, "Outcome: " + detail.outcome, "Complications: " + detail.complications, "Follow-up: " + detail.followUp].filter(Boolean)); }
   function procedureBody() {
@@ -306,14 +305,13 @@
       return '<p class="empty">No investigation results were returned.</p>';
     }
     function renderItem(r) {
-      var recency = groups.recency(r);
-      if (r.resourceType === "DiagnosticReport") return item(C.conceptText(r.code) || "Diagnostic report", [r.conclusion || "Report conclusion not recorded", r.status ? "Status: " + r.status : "Status not recorded", C.resultDate(r) ? C.dateLabel(C.resultDate(r)) : "Date not recorded", recency].filter(Boolean));
+      if (r.resourceType === "DiagnosticReport") return item(C.conceptText(r.code) || "Diagnostic report", [r.conclusion || "Report conclusion not recorded", r.status ? "Status: " + r.status : "Status not recorded", C.resultDate(r) ? C.dateLabel(C.resultDate(r)) : "Date not recorded"].filter(Boolean));
       var f = C.finding(r);
-      return item(f.name, [f.value, f.date ? C.dateLabel(f.date) : "Date not recorded", f.referenceRange ? "Reference range: " + f.referenceRange : "Reference range not recorded", f.interpretation ? "Interpretation: " + f.interpretation : "Interpretation not recorded", recency].filter(Boolean));
+      return item(f.name, [f.value, f.date ? C.dateLabel(f.date) : "Date not recorded", f.referenceRange ? "Reference range: " + f.referenceRange : "Reference range not recorded", f.interpretation ? "Interpretation: " + f.interpretation : "Interpretation not recorded"].filter(Boolean));
     }
     var associated = groups.associations.map(function (group) { return '<h3 class="result-group-title">' + escapeHtml(group.association + " results associated with documented " + group.condition) + '</h3><p class="fineprint">Organizational association only; not a recommendation.</p>' + group.results.map(renderItem).join(""); }).join("");
     var other = groups.other.length ? '<details class="other-history"><summary>Other results (' + groups.other.length + ')</summary>' + groups.other.map(renderItem).join("") + '</details>' : "";
-    return associated + other + '<p class="fineprint">Recent means dated within 90 days of report preparation. Historical or latest results are not represented as current. Associations use documented condition and result names only.</p>';
+    return associated + other + '<p class="fineprint">Results are shown with their recorded dates when available and ordered newest first within each group. Associations use documented condition and result names only; they are organizational and not recommendations.</p>';
   }
   function additionsBody() {
     var parts = [];

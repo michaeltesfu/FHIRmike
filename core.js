@@ -80,6 +80,24 @@
   function encounterIsSignificant(encounter) {
     return !!encounterSignificance(encounter);
   }
+  function encounterClassification(encounter, conditions) {
+    var significance = encounterSignificance(encounter);
+    if (significance) return { category: "significant", significance: significance, indicators: [significance] };
+    var indicators = [];
+    if ((encounter && encounter.reasonCode || []).some(function (item) { return !!conceptText(item); }) || (encounter && encounter.reasonReference || []).length) indicators.push("documented reason");
+    if ((encounter && encounter.diagnosis || []).some(function (item) { return !!(item && item.condition && (item.condition.reference || item.condition.display || item.condition.identifier)); })) indicators.push("associated diagnosis");
+    var hospitalization = encounter && encounter.hospitalization;
+    if (hospitalization && Object.keys(hospitalization).some(function (key) { return hospitalization[key] !== undefined && hospitalization[key] !== null; })) indicators.push("hospitalization details");
+    var references = [];
+    (encounter && encounter.reasonReference || []).forEach(function (item) { if (item && item.reference) references.push(item.reference); });
+    (encounter && encounter.diagnosis || []).forEach(function (item) { if (item && item.condition && item.condition.reference) references.push(item.condition.reference); });
+    var linkedCondition = (conditions || []).some(function (condition) {
+      if (conditionState(condition) !== "active") return false;
+      return references.some(function (reference) { return reference === "urn:uuid:" + condition.id || reference.endsWith("Condition/" + condition.id) || reference === "Condition/" + condition.id; });
+    });
+    if (linkedCondition) indicators.push("linked to an active recorded condition");
+    return indicators.length ? { category: "potential", significance: "Potentially relevant · unclassified", indicators: Array.from(new Set(indicators)) } : { category: "routine", significance: "Routine or unclassified", indicators: [] };
+  }
   function encounterSignificance(encounter) {
     var entries = (encounter && encounter.type || []).slice();
     if (encounter && encounter.class) entries.push(encounter.class);
@@ -166,6 +184,7 @@
   }
   function medicationLabel(resource, patientReference) { var summary = medicationSummary(resource, patientReference); return { name: summary.name, status: summary.status, provenance: summary.provenance, category: summary.category }; }
   function observationSearchPath(patientId) { return "Observation?patient=" + encodeURIComponent(patientId) + "&_count=100&category:not=http%3A%2F%2Fterminology.hl7.org%2FCodeSystem%2Fobservation-category%7Cvital-signs"; }
+  function observationFallbackSearchPath(patientId) { return "Observation?patient=" + encodeURIComponent(patientId) + "&_count=100"; }
   function isVitalSignObservation(resource) {
     var standardSystem = "http://terminology.hl7.org/CodeSystem/observation-category";
     return (resource && resource.category || []).some(function (category) {
@@ -179,19 +198,12 @@
     { name: "Diabetes", condition: /\bdiabet(?:es|ic)\b/i, result: /\b(?:hba1c|hemoglobin a1c|glycated hemoglobin|glucose)\b/i },
     { name: "Kidney disease", condition: /\b(?:kidney|renal|ckd)\b/i, result: /\b(?:creatinine|egfr|estimated glomerular filtration)\b/i }
   ];
-  function resultRecency(resource, asOf, recentDays) {
-    var date = resultDate(resource);
-    if (!date) return "Date not recorded";
-    var resultTime = Date.parse(date);
-    var currentTime = Date.parse(asOf || new Date().toISOString());
-    if (!Number.isFinite(resultTime) || !Number.isFinite(currentTime)) return "Date not recorded";
-    if (resultTime > currentTime) return "Future-dated result";
-    var days = Number.isFinite(recentDays) ? recentDays : 90;
-    return currentTime - resultTime <= days * 86400000 ? "Recent result (within " + days + " days)" : "Historical result";
+  function chronologicalResults(resources) {
+    return (resources || []).map(function (resource, index) { var date = resultDate(resource); var timestamp = date ? Date.parse(date) : NaN; return { resource: resource, index: index, timestamp: Number.isFinite(timestamp) ? timestamp : -Infinity }; }).sort(function (a, b) { return b.timestamp - a.timestamp || a.index - b.index; }).map(function (item) { return item.resource; });
   }
   function investigationGroups(observations, reports, conditions, asOf, associations) {
     var rules = associations || INVESTIGATION_ASSOCIATIONS;
-    var results = (observations || []).filter(function (resource) { return !isVitalSignObservation(resource); }).concat(reports || []);
+    var results = chronologicalResults((observations || []).filter(function (resource) { return !isVitalSignObservation(resource); }).concat(reports || []));
     var groups = [];
     var associated = new Set();
     (conditions || []).forEach(function (condition) {
@@ -204,7 +216,8 @@
         groups.push({ condition: conditionName, association: rule.name, results: matches });
       });
     });
-    return { associations: groups, other: results.filter(function (result) { return !associated.has(result); }), all: results, recency: function (resource) { return resultRecency(resource, asOf); } };
+    groups.forEach(function (group) { group.results = chronologicalResults(group.results); });
+    return { associations: groups, other: chronologicalResults(results.filter(function (result) { return !associated.has(result); })), all: results };
   }
   function encounterDetails(encounter, conditions) {
     function conditionName(ref) {
@@ -219,7 +232,7 @@
     (encounter.reasonReference || []).map(conditionName).filter(Boolean).forEach(function (value) { reasons.push(value); });
     var diagnoses = (encounter.diagnosis || []).map(function (diagnosis) { return conditionName(diagnosis.condition); }).filter(Boolean);
     var disposition = conceptText(encounter.hospitalization && encounter.hospitalization.dischargeDisposition);
-    return { significance: encounterSignificance(encounter), type: type, date: dates.length ? dates.join(" – ") : "Date not recorded", reason: Array.from(new Set(reasons)).join(", ") || "Reason not recorded", diagnosis: Array.from(new Set(diagnoses)).join(", ") || "Associated diagnosis not recorded", outcome: disposition || "Outcome/disposition not recorded", status: encounter.status || "Status not recorded" };
+    return { significance: encounterClassification(encounter, conditions).significance, type: type, date: dates.length ? dates.join(" – ") : "Date not recorded", reason: Array.from(new Set(reasons)).join(", ") || "Reason not recorded", diagnosis: Array.from(new Set(diagnoses)).join(", ") || "Associated diagnosis not recorded", outcome: disposition || "Outcome/disposition not recorded", status: encounter.status || "Status not recorded" };
   }
   function procedureDetails(procedure, encounters, conditions) {
     function conditionName(ref) {
@@ -295,6 +308,31 @@
     } catch (error) {
       if (pages > 0) return { state: "partial", records: records, count: records.length, pages: pages, message: "Some FHIR pages could not be retrieved." };
       throw error;
+    }
+  }
+  function observationSearchFailure(error) {
+    var status = Number(error && (error.status || error.statusCode || error.response && error.response.status));
+    return { state: status === 404 ? "unavailable" : "failed", records: [], count: 0, pages: 0, message: status === 404 ? "Observation information is unavailable from the connected server." : "Observation results could not be retrieved from the connected server." };
+  }
+  function unsupportedObservationModifier(error) {
+    var status = Number(error && (error.status || error.statusCode || error.response && error.response.status));
+    var details = [error && error.message, error && error.statusText, error && error.responseText, error && error.response && error.response.statusText, error && error.response && error.response.data].filter(Boolean).join(" ");
+    return [400, 422, 501].includes(status) || /(?:category:not|unsupported.{0,30}modifier|unknown.{0,30}modifier)/i.test(details);
+  }
+  function withoutVitalSigns(result) {
+    var records = (result.records || []).filter(function (resource) { return !isVitalSignObservation(resource); });
+    return Object.assign({}, result, { records: records, count: records.length });
+  }
+  async function loadObservationSearch(fetchPage, patientId, serverUrl) {
+    try {
+      return withoutVitalSigns(await collectSearchPages(fetchPage, observationSearchPath(patientId), patientId, serverUrl, "Observation"));
+    } catch (error) {
+      if (!unsupportedObservationModifier(error)) return observationSearchFailure(error);
+      try {
+        return withoutVitalSigns(await collectSearchPages(fetchPage, observationFallbackSearchPath(patientId), patientId, serverUrl, "Observation"));
+      } catch (fallbackError) {
+        return observationSearchFailure(fallbackError);
+      }
     }
   }
   function createDocumentBundle(report, resourcesByKey, additions, includeImmunizations, uuidFactory) {
@@ -435,5 +473,5 @@
     if (!globalThis.EmergencySharing) throw new Error("The approved sharing policy module is not loaded.");
     return globalThis.EmergencySharing.validateDocumentBundle(bundle);
   }
-  return { conceptText: conceptText, displayName: displayName, ageFromDate: ageFromDate, resourcePatientId: resourcePatientId, resultDate: resultDate, dateLabel: dateLabel, quantityLabel: quantityLabel, statusState: statusState, allergySummary: allergySummary, allergyEntryLabel: allergyEntryLabel, conditionState: conditionState, encounterIsSignificant: encounterIsSignificant, encounterSignificance: encounterSignificance, encounterDetails: encounterDetails, procedureIsSignificant: procedureIsSignificant, procedureDetails: procedureDetails, medicationLabel: medicationLabel, medicationSummary: medicationSummary, medicationCategory: medicationCategory, finding: finding, observationSearchPath: observationSearchPath, isVitalSignObservation: isVitalSignObservation, investigationGroups: investigationGroups, resultRecency: resultRecency, INVESTIGATION_ASSOCIATIONS: INVESTIGATION_ASSOCIATIONS, collectSearchPages: collectSearchPages, createDocumentBundle: createApprovedDocument, validateDocumentBundle: validateApprovedDocumentBundle, decodeBase64url: decodeBase64url, decodeShlink: decodeShlink };
+  return { conceptText: conceptText, displayName: displayName, ageFromDate: ageFromDate, resourcePatientId: resourcePatientId, resultDate: resultDate, dateLabel: dateLabel, quantityLabel: quantityLabel, statusState: statusState, allergySummary: allergySummary, allergyEntryLabel: allergyEntryLabel, conditionState: conditionState, encounterIsSignificant: encounterIsSignificant, encounterSignificance: encounterSignificance, encounterClassification: encounterClassification, encounterDetails: encounterDetails, procedureIsSignificant: procedureIsSignificant, procedureDetails: procedureDetails, medicationLabel: medicationLabel, medicationSummary: medicationSummary, medicationCategory: medicationCategory, finding: finding, observationSearchPath: observationSearchPath, observationFallbackSearchPath: observationFallbackSearchPath, isVitalSignObservation: isVitalSignObservation, loadObservationSearch: loadObservationSearch, chronologicalResults: chronologicalResults, investigationGroups: investigationGroups, INVESTIGATION_ASSOCIATIONS: INVESTIGATION_ASSOCIATIONS, collectSearchPages: collectSearchPages, createDocumentBundle: createApprovedDocument, validateDocumentBundle: validateApprovedDocumentBundle, decodeBase64url: decodeBase64url, decodeShlink: decodeShlink };
 }));
