@@ -62,9 +62,13 @@
     return { state: status === 404 ? "unavailable" : "failed", records: [], count: 0, message: status === 404 ? "This resource is not available from the connected server." : "This section could not be retrieved." };
   }
   function loadCategory(client, type, patientId) {
-    var path = type + "?patient=" + encodeURIComponent(patientId) + "&_count=100";
+    var path = type === "Observation" ? C.observationSearchPath(patientId) : type + "?patient=" + encodeURIComponent(patientId) + "&_count=100";
     var serverUrl = client.serverUrl || (client.state && client.state.serverUrl);
-    return C.collectSearchPages(function (url) { return client.request(url); }, path, patientId, serverUrl, type).catch(failed);
+    return C.collectSearchPages(function (url) { return client.request(url); }, path, patientId, serverUrl, type).then(function (result) {
+      if (type !== "Observation") return result;
+      var records = result.records.filter(function (resource) { return !C.isVitalSignObservation(resource); });
+      return Object.assign({}, result, { records: records, count: records.length });
+    }).catch(failed);
   }
   function renderPatient() {
     refreshPreview();
@@ -235,18 +239,29 @@
     return main + (past.length ? '<details class="other-history"><summary>Resolved or status not classified (' + past.length + ')</summary>' + past.map(format).join("") + '</details>' : '') + (s.state === "partial" ? '<p class="notice">Condition information is partial.</p>' : '');
   }
   function medicationBody() {
-    var meds = records("prescriptions").map(function (r) { return { resource: r, info: C.medicationLabel(r) }; }).concat(records("reportedMeds").map(function (r) { return { resource: r, info: C.medicationLabel(r) }; }));
+    var patientReference = previewData && previewData.patient ? "urn:uuid:" + previewData.patient.id : "";
+    var meds = records("prescriptions").concat(records("reportedMeds")).map(function (resource) { return { resource: resource, info: C.medicationSummary(resource, patientReference) }; });
     if (!meds.length && status("prescriptions").state === "loading" && status("reportedMeds").state === "loading") return '<p class="empty">Loading medication information…</p>';
     if (!meds.length) {
       var a = status("prescriptions"), b = status("reportedMeds");
       return (a.state !== "ok" || b.state !== "ok") ? '<p class="notice">Medication information is incomplete or unavailable.</p>' : '<p class="empty">No medication entries were returned.</p>';
     }
-    return meds.map(function (m) {
-      var r = m.resource;
-      var directions = r.dosageInstruction || r.dosage || [];
-      var dosage = directions.map(function (d) { return d.text || [d.doseAndRate && d.doseAndRate[0] && d.doseAndRate[0].doseQuantity && C.quantityLabel(d.doseAndRate[0].doseQuantity), d.doseQuantity && C.quantityLabel(d.doseQuantity), d.route && C.conceptText(d.route), d.timing && d.timing.code && C.conceptText(d.timing.code)].filter(Boolean).join(" · "); }).filter(Boolean).join("; ");
-      return item(m.info.name, [m.info.provenance, "Status: " + m.info.status, dosage, sourceLine(r)].filter(Boolean));
+    function rows(category) {
+      return meds.filter(function (m) { return m.info.category === category; }).map(function (m) {
+        var info = m.info;
+        return item(info.name, [info.provenance, "Status: " + info.status, "Dosage: " + (info.dose || "Not recorded"), "Route: " + (info.route || "Not recorded"), "Frequency: " + (info.frequency || "Not recorded"), info.dates.length ? info.dates.join(" · ") : "Medication dates not recorded", info.missing.length ? "Missing or uncertain: " + info.missing.join(", ") : "", sourceLine(m.resource)].filter(Boolean));
+      }).join("");
+    }
+    var primary = ["Active prescriptions", "Patient-reported medications"].map(function (category) {
+      var content = rows(category);
+      return content ? '<h3 class="result-group-title">' + escapeHtml(category) + '</h3>' + content : "";
     }).join("");
+    var otherCategories = ["Discontinued prescriptions", "Completed prescriptions", "Prescriptions · status uncertain", "Medication statements · reporter uncertain"];
+    var additional = otherCategories.map(function (category) {
+      var content = rows(category);
+      return content ? '<details class="other-history"><summary>' + escapeHtml(category) + ' (' + meds.filter(function (m) { return m.info.category === category; }).length + ')</summary>' + content + '</details>' : "";
+    }).join("");
+    return (primary || "") + additional + (!primary && !additional ? '<p class="empty">No medication entries were returned.</p>' : "");
   }
   function contactFromRecord() {
     var patientContact = previewData && previewData.patient && (previewData.patient.contact || []).find(function (c) { return c.name || c.telecom; });
@@ -266,12 +281,12 @@
   function encounterBody() {
     if (status("encounters").state === "loading") return '<p class="empty">Loading encounter history…</p>';
     var significant = records("encounters").filter(C.encounterIsSignificant);
-    var body = significant.map(function (r) { return item((r.type || []).map(C.conceptText).filter(Boolean).join(", ") || (r.class && r.class.display) || "Encounter", [r.period && C.dateLabel(r.period.start || r.period.end), (r.reasonCode || []).map(C.conceptText).filter(Boolean).join(", ") || "Reason not recorded", r.status && "Status: " + r.status, sourceLine(r)].filter(Boolean)); }).join("");
+    var body = significant.map(function (r) { var detail = C.encounterDetails(r, records("conditions")); return item(detail.significance + " · " + detail.type, [detail.date, "Reason: " + detail.reason, "Associated diagnosis: " + detail.diagnosis, "Outcome/disposition: " + detail.outcome, "Status: " + detail.status].filter(Boolean)); }).join("");
     var other = records("encounters").filter(function (r) { return !C.encounterIsSignificant(r); });
     var otherHtml = other.length ? '<details class="other-history"><summary>Other encounters (' + other.length + ') were not classified as emergency or inpatient by this selection rule</summary>' + other.map(function (r) { return item((r.type || []).map(C.conceptText).filter(Boolean).join(", ") || (r.class && r.class.display) || "Encounter", [r.period && C.dateLabel(r.period.start || r.period.end), sourceLine(r)].filter(Boolean)); }).join("") + '</details>' : "";
     return (body || '<p class="empty">No encounters matching the transparent emergency or inpatient selection rule were returned.</p>') + otherHtml + '<p class="fineprint">This selection is rule-based, may miss important events, and is not a complete encounter history.</p>';
   }
-  function procedureItem(r) { return item(C.conceptText(r.code) || "Procedure not named", [r.performedDateTime ? C.dateLabel(r.performedDateTime) : r.performedPeriod && C.dateLabel(r.performedPeriod.start), r.status && "Status: " + r.status, sourceLine(r)].filter(Boolean)); }
+  function procedureItem(r) { var detail = C.procedureDetails(r, records("encounters"), records("conditions")); return item(detail.name, [detail.date, r.status ? "Status: " + r.status : "Status not recorded", "Reason: " + detail.reason, "Outcome: " + detail.outcome, "Complications: " + detail.complications, "Follow-up: " + detail.followUp].filter(Boolean)); }
   function procedureBody() {
     if (status("procedures").state === "loading") return '<p class="empty">Loading procedure history…</p>';
     var procedures = records("procedures");
@@ -283,24 +298,22 @@
   function investigationsBody() {
     var observations = records("observations");
     var reports = records("reports");
-    var resources = observations.concat(reports);
+    var groups = C.investigationGroups(observations, reports, records("conditions"), data.generatedAt);
+    var resources = groups.all;
     if (!resources.length && status("observations").state === "loading" && status("reports").state === "loading") return '<p class="empty">Loading investigation results…</p>';
     if (!resources.length) {
       if (status("observations").state !== "ok" || status("reports").state !== "ok") return '<p class="notice">Some investigation results could not be retrieved.</p>';
       return '<p class="empty">No investigation results were returned.</p>';
     }
-    resources.sort(function (a, b) { return new Date(C.resultDate(b) || 0) - new Date(C.resultDate(a) || 0); });
     function renderItem(r) {
-      if (r.resourceType === "DiagnosticReport") return item(C.conceptText(r.code) || "Diagnostic report", [(r.conclusion || "Report conclusion not recorded"), r.status && "Status: " + r.status, sourceLine(r)].filter(Boolean));
+      var recency = groups.recency(r);
+      if (r.resourceType === "DiagnosticReport") return item(C.conceptText(r.code) || "Diagnostic report", [r.conclusion || "Report conclusion not recorded", r.status ? "Status: " + r.status : "Status not recorded", C.resultDate(r) ? C.dateLabel(C.resultDate(r)) : "Date not recorded", recency].filter(Boolean));
       var f = C.finding(r);
-      return item(f.name, [f.value, f.date && C.dateLabel(f.date), "Historical result · " + f.source].filter(Boolean));
+      return item(f.name, [f.value, f.date ? C.dateLabel(f.date) : "Date not recorded", f.referenceRange ? "Reference range: " + f.referenceRange : "Reference range not recorded", f.interpretation ? "Interpretation: " + f.interpretation : "Interpretation not recorded", recency].filter(Boolean));
     }
-    function hasCategory(resource, term) { return (resource.category || []).map(C.conceptText).join(" ").toLowerCase().indexOf(term) >= 0; }
-    var vitals = observations.filter(function (r) { return hasCategory(r, "vital"); });
-    var labs = observations.filter(function (r) { return hasCategory(r, "laboratory"); });
-    var other = observations.filter(function (r) { return vitals.indexOf(r) < 0 && labs.indexOf(r) < 0; });
-    function group(label, entries) { return entries.length ? '<h3 class="result-group-title">' + escapeHtml(label) + '</h3>' + entries.map(renderItem).join("") : ""; }
-    return group("Vital sign observations", vitals) + group("Laboratory observations", labs) + group("Diagnostic reports", reports) + group("Other documented observations", other) + '<p class="fineprint">Grouped by FHIR source category when available. Historical values are not current vital signs or clinical recommendations.</p>';
+    var associated = groups.associations.map(function (group) { return '<h3 class="result-group-title">' + escapeHtml(group.association + " results associated with documented " + group.condition) + '</h3><p class="fineprint">Organizational association only; not a recommendation.</p>' + group.results.map(renderItem).join(""); }).join("");
+    var other = groups.other.length ? '<details class="other-history"><summary>Other results (' + groups.other.length + ')</summary>' + groups.other.map(renderItem).join("") + '</details>' : "";
+    return associated + other + '<p class="fineprint">Recent means dated within 90 days of report preparation. Historical or latest results are not represented as current. Associations use documented condition and result names only.</p>';
   }
   function additionsBody() {
     var parts = [];

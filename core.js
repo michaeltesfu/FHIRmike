@@ -78,10 +78,18 @@
     return "unclassified";
   }
   function encounterIsSignificant(encounter) {
-    var type = (encounter.type || []).map(conceptText).join(" ").toLowerCase();
-    var cls = (encounter.class && (encounter.class.display || encounter.class.code) || "").toLowerCase();
-    var text = type + " " + cls;
-    return /emergency|inpatient|hospital|admission|acute|urgent/.test(text) || /^(emergency|inpatient|imp|emer|emergency department)$/i.test(cls);
+    return !!encounterSignificance(encounter);
+  }
+  function encounterSignificance(encounter) {
+    var entries = (encounter && encounter.type || []).slice();
+    if (encounter && encounter.class) entries.push(encounter.class);
+    (encounter && encounter.classHistory || []).forEach(function (item) { if (item.class) entries.push(item.class); });
+    var terms = entries.map(function (entry) { return [entry.text, entry.display, entry.code].concat((entry.coding || []).reduce(function (values, coding) { return values.concat([coding.display, coding.code]); }, [])).filter(Boolean).join(" ").toLowerCase(); }).join(" ");
+    var codes = entries.reduce(function (values, entry) { values.push(String(entry.code || "").toUpperCase()); (entry.coding || []).forEach(function (coding) { values.push(String(coding.code || "").toUpperCase()); }); return values; }, []);
+    if (codes.includes("EMER") || /\bemergency(?: department)?\b|\bemergency visit\b/.test(terms)) return "Emergency visit";
+    if (codes.includes("IMP") || /\binpatient\b|\bhospitali[sz]ation\b|\bhospital admission\b/.test(terms)) return "Hospitalization";
+    if (/\bacute (?:care|medical event|episode)\b|\burgent care\b/.test(terms)) return "Acute or urgent event";
+    return "";
   }
   function procedureIsSignificant(procedure, encounters) {
     var category = conceptText(procedure && procedure.category).toLowerCase();
@@ -89,21 +97,151 @@
     var reference = procedure && procedure.encounter && procedure.encounter.reference;
     if (!reference) return false;
     return (encounters || []).some(function (encounter) {
-      return encounterIsSignificant(encounter) && reference.indexOf("Encounter/" + encounter.id) >= 0;
+      return encounterIsSignificant(encounter) && (reference === "urn:uuid:" + encounter.id || reference.indexOf("Encounter/" + encounter.id) >= 0);
     });
   }
-  function medicationLabel(resource) {
-    var name = conceptText(resource.medicationCodeableConcept) || (resource.medicationReference && resource.medicationReference.display) || "Medication name not recorded";
+  function medicationCategory(resource, patientReference) {
+    var status = String(resource && resource.status || "").toLowerCase();
+    if (resource && resource.resourceType === "MedicationStatement") {
+      var source = resource.informationSource && resource.informationSource.reference || "";
+      var isPatient = patientReference && source === patientReference || /(^|\/)Patient\/[^/]+$/.test(source);
+      return isPatient ? "Patient-reported medications" : "Medication statements · reporter uncertain";
+    }
+    if (status === "active") return "Active prescriptions";
+    if (["cancelled", "stopped", "entered-in-error", "not-taken"].includes(status)) return "Discontinued prescriptions";
+    if (status === "completed") return "Completed prescriptions";
+    return "Prescriptions · status uncertain";
+  }
+  function medicationSummary(resource, patientReference) {
+    var reference = resource.medicationReference && resource.medicationReference.reference || "";
+    var containedMedication = reference.charAt(0) === "#" && (resource.contained || []).find(function (contained) { return contained.id === reference.slice(1) && contained.resourceType === "Medication"; });
+    var name = conceptText(resource.medicationCodeableConcept) || conceptText(containedMedication && containedMedication.code) || (resource.medicationReference && resource.medicationReference.display) || "Medication name not recorded";
     var status = resource.status || "status not recorded";
-    var intent = "Prescribed; use not confirmed";
+    var provenance = resource.resourceType === "MedicationRequest" ? "Prescribed; use not confirmed" : "Medication statement; use and reporter details are only as recorded.";
     if (resource.resourceType === "MedicationStatement") {
       var source = resource.informationSource;
       var reference = source && source.reference || "";
       var sourceName = source && (source.display || conceptText(source)) || "";
-      intent = /(^|\/)Patient\//.test(reference) ? "Patient-reported use" : sourceName ? "Reported use · Source: " + sourceName : "Reported medication use · Reporter not recorded";
+      var isPatient = patientReference && reference === patientReference || /(^|\/)Patient\/[^/]+$/.test(reference);
+      provenance = isPatient ? "Patient-reported use" : sourceName ? "Reported use · Source: " + sourceName : "Reported medication use · Reporter not recorded";
     }
-    if (/^(stopped|cancelled|entered-in-error|not-taken)$/i.test(status)) intent = "Not current (" + status + ")";
-    return { name: name, status: status, provenance: intent };
+    if (resource.resourceType === "MedicationRequest" && ["cancelled", "stopped", "entered-in-error", "not-taken"].includes(String(status).toLowerCase())) provenance = "Not current (" + status + "); prescribed use is not confirmed.";
+    var directions = resource.dosageInstruction || resource.dosage || [];
+    var doses = [], routes = [], frequencies = [];
+    directions.forEach(function (direction) {
+      if (direction.text) doses.push(direction.text);
+      var doseAndRate = direction.doseAndRate || [];
+      doseAndRate.forEach(function (rate) { if (rate.doseQuantity) doses.push(quantityLabel(rate.doseQuantity)); });
+      if (direction.doseQuantity) doses.push(quantityLabel(direction.doseQuantity));
+      if (direction.route) routes.push(conceptText(direction.route));
+      var repeat = direction.timing && direction.timing.repeat;
+      if (repeat) {
+        var frequency = repeat.frequency == null ? "" : String(repeat.frequency) + (repeat.frequencyMax && repeat.frequencyMax !== repeat.frequency ? "–" + repeat.frequencyMax : "");
+        var period = repeat.period == null ? "" : String(repeat.period) + " " + (repeat.periodUnit || "period");
+        var frequencyText = [frequency && (frequency + " time(s)"), period && ("per " + period)].filter(Boolean).join(" ");
+        if (frequencyText) frequencies.push(frequencyText);
+      }
+      if (direction.timing && direction.timing.code) frequencies.push(conceptText(direction.timing.code));
+    });
+    var dates = [];
+    if (resource.authoredOn) dates.push("Ordered " + dateLabel(resource.authoredOn));
+    if (resource.dispenseRequest && resource.dispenseRequest.validityPeriod) {
+      var validity = resource.dispenseRequest.validityPeriod;
+      if (validity.start) dates.push("Prescription starts " + dateLabel(validity.start));
+      if (validity.end) dates.push("Prescription ends " + dateLabel(validity.end));
+    }
+    if (resource.effectiveDateTime) dates.push("Effective " + dateLabel(resource.effectiveDateTime));
+    if (resource.effectivePeriod) {
+      if (resource.effectivePeriod.start) dates.push("Effective from " + dateLabel(resource.effectivePeriod.start));
+      if (resource.effectivePeriod.end) dates.push("Effective through " + dateLabel(resource.effectivePeriod.end));
+    }
+    if (resource.dateAsserted) dates.push("Recorded " + dateLabel(resource.dateAsserted));
+    var missing = [];
+    if (!doses.length) missing.push("dosage not recorded");
+    if (!routes.filter(Boolean).length) missing.push("route not recorded");
+    if (!frequencies.filter(Boolean).length) missing.push("frequency not recorded");
+    if (!dates.length) missing.push("medication dates not recorded");
+    if (resource.resourceType === "MedicationStatement" && !resource.informationSource) missing.push("reporter not recorded");
+    return { name: name, status: status, category: medicationCategory(resource, patientReference), provenance: provenance, dose: Array.from(new Set(doses)).join("; ") || "", route: Array.from(new Set(routes.filter(Boolean))).join("; ") || "", frequency: Array.from(new Set(frequencies.filter(Boolean))).join("; ") || "", dates: dates, missing: missing };
+  }
+  function medicationLabel(resource, patientReference) { var summary = medicationSummary(resource, patientReference); return { name: summary.name, status: summary.status, provenance: summary.provenance, category: summary.category }; }
+  function observationSearchPath(patientId) { return "Observation?patient=" + encodeURIComponent(patientId) + "&_count=100&category:not=http%3A%2F%2Fterminology.hl7.org%2FCodeSystem%2Fobservation-category%7Cvital-signs"; }
+  function isVitalSignObservation(resource) {
+    var standardSystem = "http://terminology.hl7.org/CodeSystem/observation-category";
+    return (resource && resource.category || []).some(function (category) {
+      if (/\bvital signs?\b/i.test(category.text || "")) return true;
+      return (category.coding || []).some(function (coding) {
+        return coding.code === "vital-signs" && (!coding.system || coding.system === standardSystem) || /\bvital signs?\b/i.test(coding.display || "");
+      });
+    });
+  }
+  var INVESTIGATION_ASSOCIATIONS = [
+    { name: "Diabetes", condition: /\bdiabet(?:es|ic)\b/i, result: /\b(?:hba1c|hemoglobin a1c|glycated hemoglobin|glucose)\b/i },
+    { name: "Kidney disease", condition: /\b(?:kidney|renal|ckd)\b/i, result: /\b(?:creatinine|egfr|estimated glomerular filtration)\b/i }
+  ];
+  function resultRecency(resource, asOf, recentDays) {
+    var date = resultDate(resource);
+    if (!date) return "Date not recorded";
+    var resultTime = Date.parse(date);
+    var currentTime = Date.parse(asOf || new Date().toISOString());
+    if (!Number.isFinite(resultTime) || !Number.isFinite(currentTime)) return "Date not recorded";
+    if (resultTime > currentTime) return "Future-dated result";
+    var days = Number.isFinite(recentDays) ? recentDays : 90;
+    return currentTime - resultTime <= days * 86400000 ? "Recent result (within " + days + " days)" : "Historical result";
+  }
+  function investigationGroups(observations, reports, conditions, asOf, associations) {
+    var rules = associations || INVESTIGATION_ASSOCIATIONS;
+    var results = (observations || []).filter(function (resource) { return !isVitalSignObservation(resource); }).concat(reports || []);
+    var groups = [];
+    var associated = new Set();
+    (conditions || []).forEach(function (condition) {
+      var conditionName = conceptText(condition.code) || "Condition name not recorded";
+      rules.forEach(function (rule) {
+        if (!rule.condition.test(conditionName)) return;
+        var matches = results.filter(function (result) { return rule.result.test(conceptText(result.code)); });
+        if (!matches.length) return;
+        matches.forEach(function (result) { associated.add(result); });
+        groups.push({ condition: conditionName, association: rule.name, results: matches });
+      });
+    });
+    return { associations: groups, other: results.filter(function (result) { return !associated.has(result); }), all: results, recency: function (resource) { return resultRecency(resource, asOf); } };
+  }
+  function encounterDetails(encounter, conditions) {
+    function conditionName(ref) {
+      var reference = ref && ref.reference || "";
+      var match = reference.match(/(?:^|\/)Condition\/([^/]+)$/);
+      var resolved = (conditions || []).find(function (condition) { return reference === "urn:uuid:" + condition.id || match && match[1] === condition.id; });
+      return conceptText(resolved && resolved.code) || ref && ref.display || "";
+    }
+    var type = (encounter.type || []).map(conceptText).filter(Boolean).join(", ") || (encounter.class && (encounter.class.display || encounter.class.code)) || "Encounter type not recorded";
+    var dates = [encounter.period && encounter.period.start, encounter.period && encounter.period.end].filter(Boolean).map(dateLabel);
+    var reasons = (encounter.reasonCode || []).map(conceptText).filter(Boolean);
+    (encounter.reasonReference || []).map(conditionName).filter(Boolean).forEach(function (value) { reasons.push(value); });
+    var diagnoses = (encounter.diagnosis || []).map(function (diagnosis) { return conditionName(diagnosis.condition); }).filter(Boolean);
+    var disposition = conceptText(encounter.hospitalization && encounter.hospitalization.dischargeDisposition);
+    return { significance: encounterSignificance(encounter), type: type, date: dates.length ? dates.join(" – ") : "Date not recorded", reason: Array.from(new Set(reasons)).join(", ") || "Reason not recorded", diagnosis: Array.from(new Set(diagnoses)).join(", ") || "Associated diagnosis not recorded", outcome: disposition || "Outcome/disposition not recorded", status: encounter.status || "Status not recorded" };
+  }
+  function procedureDetails(procedure, encounters, conditions) {
+    function conditionName(ref) {
+      var reference = ref && ref.reference || "";
+      var match = reference.match(/(?:^|\/)Condition\/([^/]+)$/);
+      var resolved = (conditions || []).find(function (condition) { return reference === "urn:uuid:" + condition.id || match && match[1] === condition.id; });
+      return conceptText(resolved && resolved.code) || ref && ref.display || "";
+    }
+    var date = procedure.performedDateTime || procedure.performedPeriod && (procedure.performedPeriod.start || procedure.performedPeriod.end) || procedure.performedString || "";
+    var reasons = (procedure.reasonCode || []).map(conceptText).filter(Boolean);
+    (procedure.reasonReference || []).map(conditionName).filter(Boolean).forEach(function (value) { reasons.push(value); });
+    var complications = (procedure.complication || []).map(conceptText).filter(Boolean);
+    (procedure.complicationDetail || []).map(conditionName).filter(Boolean).forEach(function (value) { complications.push(value); });
+    return {
+      significant: procedureIsSignificant(procedure, encounters),
+      name: conceptText(procedure.code) || "Procedure name not recorded",
+      date: date ? dateLabel(date) : "Date not recorded",
+      reason: Array.from(new Set(reasons)).join(", ") || "Reason not recorded",
+      outcome: conceptText(procedure.outcome) || "Outcome not recorded",
+      complications: Array.from(new Set(complications)).join(", ") || "Complications not recorded",
+      followUp: (procedure.followUp || []).map(conceptText).filter(Boolean).join(", ") || "Follow-up not recorded"
+    };
   }
   function finding(resource) {
     var name = conceptText(resource.code) || resource.resourceType || "Finding";
@@ -113,7 +251,18 @@
     else if (resource.valueString) value = resource.valueString;
     else if (resource.valueBoolean != null) value = resource.valueBoolean ? "Yes" : "No";
     else if (Array.isArray(resource.component) && resource.component.length) value = resource.component.map(function (component) { var componentValue = component.valueQuantity ? quantityLabel(component.valueQuantity) : conceptText(component.valueCodeableConcept) || component.valueString || "Not recorded"; return [conceptText(component.code) || "Component", componentValue].join(": "); }).join("; ");
-    return { name: name, value: value || "Result value not recorded", date: resultDate(resource), source: resource.resourceType || "Clinical record" };
+    function rangeText(range) {
+      var low = range.low && quantityLabel(range.low), high = range.high && quantityLabel(range.high);
+      return range.text || [low && ("low " + low), high && ("high " + high)].filter(Boolean).join("; ");
+    }
+    var ranges = (resource.referenceRange || []).map(rangeText).filter(Boolean);
+    var interpretations = (resource.interpretation || []).map(conceptText).filter(Boolean);
+    (resource.component || []).forEach(function (component) {
+      var code = conceptText(component.code) || "Component";
+      (component.referenceRange || []).map(rangeText).filter(Boolean).forEach(function (range) { ranges.push(code + ": " + range); });
+      (component.interpretation || []).map(conceptText).filter(Boolean).forEach(function (interpretation) { interpretations.push(code + ": " + interpretation); });
+    });
+    return { name: name, value: value || "Result value not recorded", date: resultDate(resource), source: resource.resourceType || "Clinical record", referenceRange: ranges.join("; "), interpretation: interpretations.join("; ") };
   }
   async function collectSearchPages(fetchPage, initialUrl, patientId, serverUrl, expectedType) {
     var records = [];
@@ -286,5 +435,5 @@
     if (!globalThis.EmergencySharing) throw new Error("The approved sharing policy module is not loaded.");
     return globalThis.EmergencySharing.validateDocumentBundle(bundle);
   }
-  return { conceptText: conceptText, displayName: displayName, ageFromDate: ageFromDate, resourcePatientId: resourcePatientId, resultDate: resultDate, dateLabel: dateLabel, quantityLabel: quantityLabel, statusState: statusState, allergySummary: allergySummary, allergyEntryLabel: allergyEntryLabel, conditionState: conditionState, encounterIsSignificant: encounterIsSignificant, procedureIsSignificant: procedureIsSignificant, medicationLabel: medicationLabel, finding: finding, collectSearchPages: collectSearchPages, createDocumentBundle: createApprovedDocument, validateDocumentBundle: validateApprovedDocumentBundle, decodeBase64url: decodeBase64url, decodeShlink: decodeShlink };
+  return { conceptText: conceptText, displayName: displayName, ageFromDate: ageFromDate, resourcePatientId: resourcePatientId, resultDate: resultDate, dateLabel: dateLabel, quantityLabel: quantityLabel, statusState: statusState, allergySummary: allergySummary, allergyEntryLabel: allergyEntryLabel, conditionState: conditionState, encounterIsSignificant: encounterIsSignificant, encounterSignificance: encounterSignificance, encounterDetails: encounterDetails, procedureIsSignificant: procedureIsSignificant, procedureDetails: procedureDetails, medicationLabel: medicationLabel, medicationSummary: medicationSummary, medicationCategory: medicationCategory, finding: finding, observationSearchPath: observationSearchPath, isVitalSignObservation: isVitalSignObservation, investigationGroups: investigationGroups, resultRecency: resultRecency, INVESTIGATION_ASSOCIATIONS: INVESTIGATION_ASSOCIATIONS, collectSearchPages: collectSearchPages, createDocumentBundle: createApprovedDocument, validateDocumentBundle: validateApprovedDocumentBundle, decodeBase64url: decodeBase64url, decodeShlink: decodeShlink };
 }));
