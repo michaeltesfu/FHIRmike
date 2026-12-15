@@ -1,9 +1,16 @@
 (function () {
   "use strict";
   var C = window.EmergencyCore;
+  var S = window.EmergencySharing;
+  var stableShareIds = new Map();
   var data = null;
   var additions = { contact: null, note: "" };
   var approved = false;
+  var approvedSnapshot = "";
+  var previewBundle = null;
+  var previewData = null;
+  var previewError = "";
+  var sharingBusy = false;
   var shareSession = null;
   var authReturn = new URLSearchParams(location.search).has("code") || new URLSearchParams(location.search).has("error") || new URLSearchParams(location.search).has("state");
   var categories = [
@@ -30,7 +37,7 @@
     return client.patient.read().then(function (patient) {
       var resources = {};
       categories.forEach(function (pair) { resources[pair[0]] = { state: "loading", records: [], count: 0 }; });
-      data = { patient: patient, patientId: patientId, resources: resources, generatedAt: new Date().toISOString() };
+      data = { patient: patient, patientId: patientId, serverUrl: client.serverUrl || (client.state && client.state.serverUrl) || "", resources: resources, generatedAt: new Date().toISOString() };
       document.getElementById("loading").hidden = true;
       document.getElementById("workspace").hidden = false;
       document.getElementById("approve-check").disabled = true;
@@ -60,6 +67,7 @@
     return C.collectSearchPages(function (url) { return client.request(url); }, path, patientId, serverUrl, type).catch(failed);
   }
   function renderPatient() {
+    refreshPreview();
     var patient = data.patient;
     var name = C.displayName(patient);
     document.getElementById("patient-name").textContent = name;
@@ -70,8 +78,55 @@
     renderReport("patient-report", false);
     renderStates();
   }
-  function records(key) { return (data.resources[key] && data.resources[key].records) || []; }
+  function records(key) { return previewData && previewData.resources[key] ? previewData.resources[key].records : []; }
   function status(key) { return data.resources[key] || { state: "failed", count: 0, message: "Section could not be retrieved." }; }
+  function sharingChoices() {
+    return {
+      includeImmunizations: document.getElementById("include-immunizations").checked,
+      includeMrn: document.getElementById("include-mrn").checked,
+      confirmedContacts: Array.from(document.querySelectorAll("[data-confirm-contact]:checked")).map(function (node) { return node.value; })
+    };
+  }
+  function refreshPreview() {
+    if (!data || !S) return;
+    try {
+      previewBundle = S.createDocumentBundle(data, data.resources, additions, sharingChoices(), function (key) {
+        if (!stableShareIds.has(key)) stableShareIds.set(key, crypto.randomUUID());
+        return stableShareIds.get(key);
+      });
+      previewData = S.viewModel(previewBundle, data.resources);
+      previewError = "";
+    } catch (error) {
+      previewBundle = null;
+      previewData = null;
+      previewError = error && error.message || "The sharing report needs review before it can be created.";
+    }
+    if (approved && !S.approvalMatches(approvedSnapshot, previewBundle)) resetApproval("The approved report changed. Review and approve the updated report again.");
+    renderContactConfirmations();
+    var policy = document.getElementById("sharing-policy-error");
+    if (policy) { policy.hidden = !previewError; policy.textContent = previewError; }
+    var check = document.getElementById("approve-check");
+    if (check) check.disabled = !!previewError || categories.some(function (pair) { return status(pair[0]).state === "loading"; });
+  }
+  function snapshot() { return S.approvalSnapshot(previewBundle); }
+  function renderContactConfirmations() {
+    var host = document.getElementById("contact-confirmations");
+    if (!host || !data) return;
+    var candidates = S.contactCandidates(data.patient, (data.resources.contacts && data.resources.contacts.records) || []);
+    host.innerHTML = candidates.map(function (contact) {
+      var summary = '<strong>' + escapeHtml(contact.name) + '</strong><span class="muted small">' + escapeHtml([contact.relationship || "Relationship not recorded", contact.telephone, contact.source].filter(Boolean).join(" · ")) + '</span>';
+      if (!contact.active) return '<div class="contact-choice">' + summary + '<span class="source-label">Inactive in source record · excluded</span></div>';
+      if (contact.eligible) return '<div class="contact-choice">' + summary + '<span class="source-label">Eligible from source relationship</span></div>';
+      var checked = sharingChoices().confirmedContacts.includes(contact.key) ? " checked" : "";
+      return '<label class="contact-choice">' + summary + '<span class="check-row"><input type="checkbox" data-confirm-contact value="' + escapeHtml(contact.key) + '"' + checked + '> Confirm this person as an emergency contact</span></label>';
+    }).join("") || '<p class="empty">No source-record contacts are available. You can add one below.</p>';
+    var identifier = (data.patient.identifier || []).find(function (value) { return S.identifierType(value) && value.value && S.mrnIssuer(value); });
+    var row = document.getElementById("mrn-choice-row");
+    var checkbox = document.getElementById("include-mrn");
+    row.hidden = !identifier;
+    checkbox.disabled = !identifier;
+    document.getElementById("mrn-choice-source").textContent = identifier ? "Issuing source: " + S.mrnIssuer(identifier) + ". The value is excluded unless you select the option above." : "No source-system MRN with a clear issuing source is available to approve.";
+  }
   function renderReadiness() {
     var keys = ["allergies", "conditions", "prescriptions"];
     var issues = keys.filter(function (key) { return status(key).state !== "ok"; });
@@ -82,8 +137,12 @@
     document.getElementById("readiness").innerHTML = '<span class="ready-icon" aria-hidden="true">✓</span><div><strong>' + escapeHtml(message) + '</strong><p>Review sources and any missing information before sharing.</p></div>';
   }
   function renderReport(hostId, recipient) {
-    var patient = data.patient;
-    var contact = additions.contact || contactFromRecord();
+    var patient = previewData && previewData.patient;
+    if (!patient) {
+      document.getElementById(hostId).innerHTML = '<p class="notice">The approved sharing-policy projection is unavailable, so no patient information can be previewed or shared. Resolve the review issue and prepare the report again.</p>';
+      return;
+    }
+    var contact = contactFromRecord();
     var grouped = [
       sectionCard("Allergies & reactions", allergyBody(), "allergies", true),
       sectionCard("Medical conditions", conditionBody(), "conditions", true),
@@ -93,11 +152,38 @@
       sectionCard("Previous procedures", procedureBody(), "procedures", false),
       sectionCard("Investigations & results", investigationsBody(), "investigations", false),
       sectionCard("Immunizations", listBody(records("immunizations"), function (r) { return item(C.conceptText(r.vaccineCode) || "Vaccine not recorded", [r.occurrenceDateTime && C.dateLabel(r.occurrenceDateTime), "Clinical record"].filter(Boolean)); }, "immunizations"), "immunizations", false),
-      sectionCard("Patient-provided information", additionsBody(), "patient-info", false)
+      plainSection("Emergency contact confirmation", compositionNarrative("Emergency contact"), false),
+      plainSection("Clinical notes included", compositionNarrative("Clinical notes included"), false),
+      plainSection("Patient-provided information", compositionNarrative("Patient-provided information"), false),
+      plainSection("Sharing scope and omissions", compositionNarrative("Sharing scope and omissions"), true),
+      plainSection("Included clinical record details", includedDetailsBody(), true)
     ];
     var target = document.getElementById(hostId);
-    target.innerHTML = '<article class="identity-card"><div class="eyebrow">Patient</div><h3>' + escapeHtml(C.displayName(patient)) + '</h3><p>' + escapeHtml(patient.birthDate ? "Date of birth: " + C.dateLabel(patient.birthDate) : "Date of birth not recorded") + '</p><p class="muted">Report generated ' + escapeHtml(C.dateLabel(data.generatedAt)) + '</p></article>' + grouped.join("");
+    var mrn = patient.identifier && patient.identifier[0];
+    var identity = '<article class="identity-card"><div class="eyebrow">Patient</div><h3>' + escapeHtml(C.displayName(patient)) + '</h3><p>' + escapeHtml(patient.birthDate ? "Date of birth: " + C.dateLabel(patient.birthDate) : "Date of birth not recorded") + '</p>' + (patient.gender ? '<p>Gender: ' + escapeHtml(patient.gender) + '</p>' : '') + (mrn ? '<p>Source-system MRN: ' + escapeHtml(mrn.value) + ' · Issued by ' + escapeHtml(mrn.assigner && mrn.assigner.display || "source not recorded") + '</p>' : '') + '<p class="muted">Report generated ' + escapeHtml(C.dateLabel(data.generatedAt)) + '</p></article>';
+    target.innerHTML = identity + grouped.filter(function (html) { return !!html; }).join("");
     if (recipient) target.querySelectorAll("input,textarea,button").forEach(function (node) { node.disabled = true; });
+  }
+  function plainSection(title, body, open) {
+    if (!body) return "";
+    return '<details class="report-section" ' + (open ? "open" : "") + '><summary><span>' + escapeHtml(title) + '</span></summary><div class="report-content">' + body + '</div></details>';
+  }
+  function compositionNarrative(title) {
+    var section = previewData && previewData.composition && (previewData.composition.section || []).find(function (item) { return item.title === title && item.text && item.text.div; });
+    if (!section) return "";
+    var parsed = new DOMParser().parseFromString(section.text.div, "text/html");
+    return Array.from(parsed.body.querySelectorAll("p")).map(function (p) { return item("Included information", [p.textContent]); }).join("");
+  }
+  function includedDetailsBody() {
+    var entries = [];
+    Object.keys(S.TYPE_KEYS).forEach(function (type) {
+      records(S.TYPE_KEYS[type]).forEach(function (resource) {
+        var details = S.readableDetails(resource);
+        if (!details.length) return;
+        entries.push('<article class="clinical-item"><strong>' + escapeHtml(type + (C.resultDate(resource) ? " · " + C.dateLabel(C.resultDate(resource)) : "")) + '</strong>' + details.map(function (detail) { return '<p><strong>' + escapeHtml(detail.label) + ':</strong> ' + escapeHtml(detail.value) + '</p>'; }).join("") + '</article>');
+      });
+    });
+    return entries.join("") || '<p class="empty">No additional structured clinical details were included.</p>';
   }
   function sectionCard(title, body, key, open) {
     return '<details class="report-section" ' + (open ? "open" : "") + '><summary><span>' + escapeHtml(title) + '</span><span class="section-meta">' + escapeHtml(sectionStatus(key)) + '</span></summary><div class="report-content">' + body + '</div></details>';
@@ -163,14 +249,19 @@
     }).join("");
   }
   function contactFromRecord() {
-    var patientContact = (data.patient.contact || []).find(function (c) { return (c.name || c.telecom) && /emergency|next of kin|next-of-kin/i.test((c.relationship || []).map(C.conceptText).join(" ")); });
-    if (patientContact) return { name: patientContact.name && (patientContact.name.text || [patientContact.name.given || [], patientContact.name.family || ""].flat().join(" ").trim()), relationship: C.conceptText(patientContact.relationship), telephone: ((patientContact.telecom || []).find(function (x) { return x.system === "phone"; }) || {}).value, source: "Clinical record · Patient contact" };
+    var patientContact = previewData && previewData.patient && (previewData.patient.contact || []).find(function (c) { return c.name || c.telecom; });
+    if (patientContact) {
+      var patientContactName = patientContact.name && (patientContact.name.text || [patientContact.name.given || [], patientContact.name.family || ""].flat().join(" ").trim());
+      var patientContactPhone = ((patientContact.telecom || []).find(function (x) { return x.system === "phone"; }) || {}).value;
+      var isAddition = additions.contact && additions.contact.name === patientContactName && additions.contact.telephone === patientContactPhone;
+      return { name: patientContactName, relationship: (patientContact.relationship || []).map(C.conceptText).filter(Boolean).join(", "), telephone: patientContactPhone, source: isAddition ? "Patient-provided" : "Included from the clinical record" };
+    }
     var related = records("contacts").find(function (c) {
-      var relation = (c.relationship || []).map(C.conceptText).join(" ").toLowerCase();
-      return (c.name || c.telecom) && /emergency|next of kin|next-of-kin/.test(relation);
+      return c.name || c.telecom;
     });
     if (!related) return null;
-    return { name: related.name || "Name not recorded", relationship: C.conceptText(related.relationship && related.relationship[0]), telephone: ((related.telecom || []).find(function (x) { return x.system === "phone"; }) || {}).value, source: "Clinical record · RelatedPerson" };
+    var relatedName = Array.isArray(related.name) ? related.name[0] : related.name;
+    return { name: relatedName && (relatedName.text || [relatedName.given || [], relatedName.family || ""].flat().join(" ")) || "Name not recorded", relationship: (related.relationship || []).map(C.conceptText).filter(Boolean).join(", "), telephone: ((related.telecom || []).find(function (x) { return x.system === "phone"; }) || {}).value, source: "Included from the clinical record" };
   }
   function encounterBody() {
     if (status("encounters").state === "loading") return '<p class="empty">Loading encounter history…</p>';
@@ -236,36 +327,56 @@
       additions.contact = (name || relationship || telephone) ? { name: name, relationship: relationship, telephone: telephone, source: "Patient-provided" } : null;
       additions.note = document.getElementById("patient-note").value.trim();
       document.getElementById("addition-status").textContent = "Saved in this page session. These additions are not written to the clinical record or browser storage.";
-      renderReadiness(); renderReport("patient-report", false);
+      renderPatient();
     });
     document.getElementById("patient-additions").addEventListener("input", function () { resetApproval("Your additions changed. Save them, review the updated report, and approve it again."); });
-    document.getElementById("include-immunizations").addEventListener("change", function () { resetApproval("Your sharing choices changed. Approve the report again before creating a link."); });
-    document.getElementById("approve-check").addEventListener("change", function (event) { document.getElementById("approve").disabled = !event.target.checked; });
+    ["include-immunizations", "include-mrn"].forEach(function (id) { document.getElementById(id).addEventListener("change", function () { resetApproval("Your sharing choices changed. Review the updated report and approve it again."); renderPatient(); }); });
+    document.getElementById("contact-confirmations").addEventListener("change", function () { resetApproval("Your contact choice changed. Review the updated report and approve it again."); renderPatient(); });
+    document.getElementById("approve-check").addEventListener("change", function (event) { document.getElementById("approve").disabled = !event.target.checked || !!previewError; });
     document.getElementById("approve").addEventListener("click", function () {
-      if (!document.getElementById("approve-check").checked) return;
+      if (!document.getElementById("approve-check").checked || !previewBundle || previewError) return;
       approved = true;
+      approvedSnapshot = snapshot();
       document.getElementById("share").disabled = false;
       document.getElementById("approval-status").textContent = "Approved in this session. A new report requires a new approval.";
       document.getElementById("share-status").textContent = "Report approved. Create a link when you are ready.";
     });
-    document.getElementById("share").addEventListener("click", function () { if (approved) createShare().catch(function (error) { document.getElementById("share-status").textContent = safeMessage(error); }); });
+    document.getElementById("share").addEventListener("click", function () {
+      if (!approved || !S.approvalMatches(approvedSnapshot, previewBundle)) { resetApproval("The report changed after approval. Review and approve it again."); return; }
+      setSharingBusy(true);
+      Promise.resolve().then(createShare).catch(function (error) { document.getElementById("share-status").textContent = safeMessage(error); }).finally(function () { setSharingBusy(false); });
+    });
     document.getElementById("revoke-share").addEventListener("click", revokeShare);
   }
   function resetApproval(message) {
-    if (!approved) return;
+    var approvalCheck = document.getElementById("approve-check");
+    if (!approved && !approvedSnapshot && !(approvalCheck && approvalCheck.checked)) return;
     approved = false;
-    document.getElementById("approve-check").checked = false;
+    approvedSnapshot = "";
+    approvalCheck.checked = false;
     document.getElementById("approve").disabled = true;
     document.getElementById("share").disabled = true;
     document.getElementById("approval-status").textContent = message;
     document.getElementById("share-status").textContent = shareSession ? "Your current link remains active until it expires or you disable it below." : "No share link is currently active in this page session.";
+  }
+  function setSharingBusy(busy) {
+    sharingBusy = busy;
+    document.querySelectorAll("#review input, #review textarea, #review button").forEach(function (node) { node.disabled = busy; });
+    if (!busy) {
+      document.getElementById("include-mrn").disabled = !Array.from(data.patient.identifier || []).some(function (identifier) { return S.identifierType(identifier) && identifier.value && S.mrnIssuer(identifier); });
+      document.getElementById("approve-check").disabled = !!previewError || categories.some(function (pair) { return status(pair[0]).state === "loading"; });
+      document.getElementById("approve").disabled = !document.getElementById("approve-check").checked || !!previewError;
+    }
   }
   document.addEventListener("DOMContentLoaded", setupActions);
 
   function createShare() {
     var statusNode = document.getElementById("share-status");
     statusNode.textContent = "Building the approved FHIR document…";
-    var bundle = C.createDocumentBundle(data, data.resources, additions, document.getElementById("include-immunizations").checked);
+    if (!approved || !S.approvalMatches(approvedSnapshot, previewBundle)) throw new Error("Review and approve the current report before sharing.");
+    var bundle = JSON.parse(approvedSnapshot);
+    var errors = S.validateDocumentBundle(bundle);
+    if (errors.length) throw new Error("The approved document failed its reference check and cannot be shared.");
     var jose;
     return import("https://cdn.jsdelivr.net/npm/jose@4.15.5/+esm").then(function (mod) {
       jose = mod;
@@ -273,6 +384,7 @@
       var key = base64url(keyBytes);
       return new jose.CompactEncrypt(new TextEncoder().encode(JSON.stringify(bundle))).setProtectedHeader({ alg: "dir", enc: "A256GCM", cty: "application/fhir+json" }).encrypt(keyBytes).then(function (jwe) { return { key: key, jwe: jwe }; });
     }).then(function (encrypted) {
+      if (!approved || !S.approvalMatches(approvedSnapshot, previewBundle)) throw new Error("The approved report changed before sharing completed. Review it and approve again.");
       statusNode.textContent = "Creating the encrypted link on the demonstration hosting service…";
       var exp = Math.floor(Date.now() / 1000) + 86400;
       return fetch("https://api.vaxx.link/api/shl", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ exp: exp }) }).then(function (response) {

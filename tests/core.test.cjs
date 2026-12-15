@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Core = require('../core.js');
+const Sharing = require('../sharing.js');
 const fixture = require('../fixtures/alex-morgan.json');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -103,8 +104,8 @@ test('document Bundle clones resources, resolves UUID references, and respects i
   let counter = 0;
   const uuid = () => `00000000-0000-4000-8000-${String(++counter).padStart(12, '0')}`;
   const original = JSON.stringify(fixture);
-  const bundle = Core.createDocumentBundle({patient, generatedAt: '2026-12-14T12:00:00Z'}, map, {contact: null, note: '<verify>'}, false, uuid);
-  assert.deepEqual(Core.validateDocumentBundle(bundle), []);
+  const bundle = Sharing.createDocumentBundle({patient, generatedAt: '2026-12-14T12:00:00Z'}, map, {contact: null, note: '<verify>'}, {includeImmunizations: false}, uuid);
+  assert.deepEqual(Sharing.validateDocumentBundle(bundle), []);
   assert.equal(bundle.entry[0].resource.resourceType, 'Composition');
   assert.equal(bundle.entry.some(entry => entry.resource.resourceType === 'Immunization'), false);
   const bundledPatient = bundle.entry.find(entry => entry.resource.resourceType === 'Patient').resource;
@@ -124,10 +125,10 @@ test('a failed allergy retrieval is represented as unavailable in the shared doc
   const resources = {allergies: {state: 'failed', records: [], count: 0}, conditions: {state: 'ok', records: []}};
   let counter = 0;
   const uuid = () => `10000000-0000-4000-8000-${String(++counter).padStart(12, '0')}`;
-  const bundle = Core.createDocumentBundle({patient, generatedAt: '2026-12-14T12:00:00Z'}, resources, {}, true, uuid);
+  const bundle = Sharing.createDocumentBundle({patient, generatedAt: '2026-12-14T12:00:00Z'}, resources, {}, {includeImmunizations: true}, uuid);
   const allergySection = bundle.entry[0].resource.section.find(section => section.title === 'Allergies and intolerances');
   assert.equal(allergySection.emptyReason.coding[0].code, 'unavailable');
-  assert.match(allergySection.text.div, /could not be retrieved/);
+  assert.match(allergySection.text.div, /could not be fully retrieved/);
 });
 
 test('allergy wording does not convert an empty result into a negative finding', () => {
@@ -142,8 +143,8 @@ test('empty, missing, and historical clinical data stays explicit', () => {
   ['conditions','allergies','prescriptions','reportedMeds','encounters','procedures','observations','reports','immunizations'].forEach(key => emptyResources[key] = {state: 'ok', records: [], count: 0});
   let counter = 0;
   const uuid = () => `20000000-0000-4000-8000-${String(++counter).padStart(12, '0')}`;
-  const bundle = Core.createDocumentBundle({patient, generatedAt: '2026-12-14T12:00:00Z'}, emptyResources, {}, true, uuid);
-  assert.deepEqual(Core.validateDocumentBundle(bundle), []);
+  const bundle = Sharing.createDocumentBundle({patient, generatedAt: '2026-12-14T12:00:00Z'}, emptyResources, {}, {includeImmunizations: true}, uuid);
+  assert.deepEqual(Sharing.validateDocumentBundle(bundle), []);
   assert.ok(bundle.entry[0].resource.section.every(section => section.emptyReason));
   const old = Core.finding({resourceType: 'Observation', code: {text: 'Example result'}, effectiveDateTime: '2013-02-01', valueQuantity: {value: 4, unit: 'mg/L'}});
   assert.equal(old.date, '2013-02-01');

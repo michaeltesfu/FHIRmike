@@ -19,7 +19,7 @@
     if (!name) return "Name not recorded";
     if (name.text) return name.text;
     var given = Array.isArray(name.given) ? name.given.filter(Boolean).join(" ") : "";
-    return [given, name.family || ""].filter(Boolean).join(" ") || "Name not recorded";
+    return [given, name.family || "", Array.isArray(name.suffix) ? name.suffix.join(" ") : name.suffix || ""].filter(Boolean).join(" ") || "Name not recorded";
   }
   function ageFromDate(date, now) {
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return "";
@@ -278,5 +278,13 @@
     Object.keys(value).forEach(function (key) { walkReferences(value[key], replace); });
   }
   function escapeXhtml(value) { return String(value).replace(/[&<>\"']/g, function (char) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&apos;" })[char]; }); }
-  return { conceptText: conceptText, displayName: displayName, ageFromDate: ageFromDate, resourcePatientId: resourcePatientId, resultDate: resultDate, dateLabel: dateLabel, quantityLabel: quantityLabel, statusState: statusState, allergySummary: allergySummary, allergyEntryLabel: allergyEntryLabel, conditionState: conditionState, encounterIsSignificant: encounterIsSignificant, procedureIsSignificant: procedureIsSignificant, medicationLabel: medicationLabel, finding: finding, collectSearchPages: collectSearchPages, createDocumentBundle: createDocumentBundle, validateDocumentBundle: validateDocumentBundle, decodeBase64url: decodeBase64url, decodeShlink: decodeShlink };
+  function createApprovedDocument(report, resourcesByKey, additions, choices, uuidFactory) {
+    if (!globalThis.EmergencySharing) throw new Error("The approved sharing policy module is not loaded.");
+    return globalThis.EmergencySharing.createDocumentBundle(report, resourcesByKey, additions, choices, uuidFactory);
+  }
+  function validateApprovedDocumentBundle(bundle) {
+    if (!globalThis.EmergencySharing) throw new Error("The approved sharing policy module is not loaded.");
+    return globalThis.EmergencySharing.validateDocumentBundle(bundle);
+  }
+  return { conceptText: conceptText, displayName: displayName, ageFromDate: ageFromDate, resourcePatientId: resourcePatientId, resultDate: resultDate, dateLabel: dateLabel, quantityLabel: quantityLabel, statusState: statusState, allergySummary: allergySummary, allergyEntryLabel: allergyEntryLabel, conditionState: conditionState, encounterIsSignificant: encounterIsSignificant, procedureIsSignificant: procedureIsSignificant, medicationLabel: medicationLabel, finding: finding, collectSearchPages: collectSearchPages, createDocumentBundle: createApprovedDocument, validateDocumentBundle: validateApprovedDocumentBundle, decodeBase64url: decodeBase64url, decodeShlink: decodeShlink };
 }));

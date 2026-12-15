@@ -32,12 +32,13 @@ No build step, application framework, or backend is used. The Pages site uses va
 | `index.html` | Patient dashboard, report preview, approval, and link creation |
 | `launch.html` | SMART standalone launch |
 | `launch/launch.html` | Optional SMART sandbox patient selector |
-| `core.js` | Defensive FHIR formatting and pagination helpers |
-| `app.js` | Patient FHIR reads, report rendering, document assembly, encryption, and QR generation |
+| `core.js` | Defensive FHIR formatting and pagination helpers; public document calls route through the approved sharing module |
+| `sharing.js` | Field-level FHIR projections, security and attachment checks, ID/reference mapping, preview data, and approval snapshots |
+| `app.js` | Patient FHIR reads, exact policy-projected preview, approval, encryption, and QR generation |
 | `viewer.html`, `viewer.js` | Independent read-only SMART Health Link recipient experience |
 | `styles.css` | Responsive interface styles |
 | `fixtures/alex-morgan.json` | Fictional FHIR R4 collection for local review and tests; never loaded as live data |
-| `tests/core.test.cjs` | Built-in Node test suite |
+| `tests/core.test.cjs`, `tests/sharing.test.cjs` | Built-in Node tests for existing behavior and the Stage 1 sharing policy |
 | `tests/shl.integration.cjs` | Opt-in integration check against the public SHL demo API; uploads only the synthetic fixture and removes the test link |
 | `prompts/observations-and-ui.md` | Archived prior assignment prompt; it describes an earlier narrower app |
 | `health.html` | Static hosting smoke check |
@@ -56,7 +57,7 @@ Then visit `http://localhost:8000/`. A local SMART authorization callback will o
 Run the local tests with Node.js 18 or newer:
 
 ```sh
-node --test tests/core.test.cjs
+node --test tests/*.test.cjs
 ```
 
 The live sharing API integration test uses only synthetic data and creates/deletes a temporary link:
@@ -126,6 +127,14 @@ Patient additions (emergency contact or a short clarification) are session-only,
 After explicit patient approval, the app clones the included FHIR resources, assigns document-local UUIDs, rewrites references that point to bundled resources, and creates a FHIR R4 `Bundle` of type `document` with a `Composition` first. It includes patient identity, problems, allergies, medication records, results, procedures, encounters, and immunizations when selected. Patient-provided additions are identified in a separate narrative section. The patient can exclude immunizations before approving.
 
 The current document is **not claimed to be IPS profile-conformant**. It has not been run through the HL7 IPS validator; terminology/profile constraints and an external validator remain to be checked. It is a document Bundle using IPS-related LOINC section codes, and the report UI explicitly retains its source limitations.
+
+### Stage 1 sharing policy
+
+The shareable Bundle is built from separate resource projections; source FHIR objects are not modified. The same Bundle supplies the patient's readable preview and is serialized for encryption. Patient name and date of birth are retained, with gender when available. Identifiers and addresses are excluded by default. A source MRN can be added only through the patient's explicit opt-in, and only when its type and issuing source are clear.
+
+Each supported resource type has an allowlist in `sharing.js`. Unreviewed extensions and source narrative are excluded with a visible notice; modifier extensions, restricted or unknown security labels, and unsupported DiagnosticReport attachments without a structured result block sharing. Unsupported attachments with structured information are omitted with a notice. Optional unresolved references are removed and disclosed; required patient, medication, result, or observation dependencies that cannot be resolved cause the affected resource to be excluded and disclosed. Every retained internal reference and Composition section reference is validated before sharing. IDs are replaced with document-local UUIDs; contained IDs and local `#` references remain paired.
+
+Emergency contacts are included only when a recognized relationship code/display identifies emergency contact or next of kin, or after the patient confirms an ambiguous source-record contact. Patient-entered contacts and clarification text are labeled patient-provided. Clinical notes are included in full only in a visible preview section. Changes to any included information or sharing choice change the approval snapshot, requiring approval again.
 
 The app creates a random 256-bit AES key, encrypts the FHIR document using JOSE compact JWE with `alg=dir` and `enc=A256GCM`, and uploads it to the existing public `https://api.vaxx.link` demonstration service. The share is configured to expire in 24 hours. The service's management token is held in JavaScript memory only and used by the **Disable this share link** action; it is never persisted or included in the QR link. The custom read-only viewer reads the key from the URL fragment and sends a SMART Health Link manifest request. The full create → upload → manifest → file retrieval → JWE decryption → revoke sequence was tested against the live service using only the Alex Morgan synthetic fixture. The complete QR link is sensitive to anyone who possesses it.
 

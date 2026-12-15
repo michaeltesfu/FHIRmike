@@ -41,20 +41,24 @@
     var name = EmergencyCore.displayName(patient);
     document.getElementById("viewer-generated").textContent = composition.date ? "Generated " + EmergencyCore.dateLabel(composition.date) + " · " + composition.title : composition.title || "Generation date not recorded";
     var groups = [
-      card("Patient", [record(name, [patient.birthDate ? "Date of birth: " + EmergencyCore.dateLabel(patient.birthDate) : "Date of birth not recorded", patient.gender && "Gender: " + patient.gender].filter(Boolean))], true),
+      card("Patient", [record(name, [patient.birthDate ? "Date of birth: " + EmergencyCore.dateLabel(patient.birthDate) : "Date of birth not recorded", patient.gender && "Gender: " + patient.gender, patient.identifier && patient.identifier[0] && "Source-system MRN: " + patient.identifier[0].value + " · Issued by " + (patient.identifier[0].assigner && patient.identifier[0].assigner.display || "source not recorded")].filter(Boolean))], true),
       card("Information availability", availabilityContent(composition), true),
       card("Allergies & reactions", fromResources(resources, "AllergyIntolerance", allergy), true),
       card("Medical conditions", conditionList(resources, "active"), true),
       card("Resolved or unclassified conditions", conditionList(resources, "history"), false),
       card("Medication information", fromResources(resources, ["MedicationRequest", "MedicationStatement"], medication), true),
       card("Emergency contact", contactContent(patient, resources, composition), true),
+      card("Emergency contact confirmation", fromNarrative(composition, "Emergency contact"), false),
       card("Significant previous encounters", encounterList(resources, true), false),
       card("Other encounters in the shared document", encounterList(resources, false), false),
       card("Previous procedures", procedureList(resources, true), false),
       card("Other procedures in shared document", procedureList(resources, false), false),
       card("Investigations & results", fromResources(resources, ["Observation", "DiagnosticReport"], finding), false),
+      card("Clinical notes included", fromNarrative(composition, "Clinical notes included"), false),
+      card("Sharing scope and omissions", fromNarrative(composition, "Sharing scope and omissions"), true),
       card("Immunizations", fromResources(resources, "Immunization", immunization), false),
-      card("Patient-provided information", fromNarrative(composition, "Patient-provided information"), false)
+      card("Patient-provided information", fromNarrative(composition, "Patient-provided information"), false),
+      card("Included clinical record details", includedDetails(resources), true)
     ];
     var host = document.getElementById("viewer-content");
     host.innerHTML = groups.join("");
@@ -80,8 +84,10 @@
   function finding(r) { if (r.resourceType === "DiagnosticReport") return record(EmergencyCore.conceptText(r.code) || "Diagnostic report", [r.conclusion, r.status && "Status: " + r.status, source(r)].filter(Boolean)); var f = EmergencyCore.finding(r); return record(f.name, [f.value, f.date && EmergencyCore.dateLabel(f.date), f.source].filter(Boolean)); }
   function immunization(r) { return record(EmergencyCore.conceptText(r.vaccineCode) || "Vaccine not recorded", [r.occurrenceDateTime && EmergencyCore.dateLabel(r.occurrenceDateTime), r.status && "Status: " + r.status, source(r)].filter(Boolean)); }
   function fromNarrative(composition, title) { var section = (composition.section || []).find(function (s) { return s.title === title && s.text && s.text.div; }); if (!section) return ""; var parser = new DOMParser(); var doc = parser.parseFromString(section.text.div, "text/html"); return Array.from(doc.body.querySelectorAll("p")).map(function (p) { return record(title, [p.textContent]); }).join(""); }
+  function includedDetails(resources) { return resources.filter(function (r) { return r.resourceType !== "Patient" && r.resourceType !== "Composition"; }).map(function (resource) { var details = EmergencySharing.readableDetails(resource); return details.length ? record(resource.resourceType + (EmergencyCore.resultDate(resource) ? " · " + EmergencyCore.dateLabel(EmergencyCore.resultDate(resource)) : ""), details.map(function (detail) { return detail.label + ": " + detail.value; })) : ""; }).join("") || '<p class="empty">No additional structured clinical details were included.</p>'; }
   function availabilityContent(composition) {
-    var notes = (composition.section || []).filter(function (section) { return section.title !== "Patient-provided information" && (section.emptyReason || section.text); }).map(function (section) {
+    var special = ["Patient-provided information", "Clinical notes included", "Emergency contact", "Sharing scope and omissions"];
+    var notes = (composition.section || []).filter(function (section) { return special.indexOf(section.title) < 0 && (section.emptyReason || section.text); }).map(function (section) {
       var detail = [];
       if (section.emptyReason && section.emptyReason.coding && section.emptyReason.coding[0]) detail.push(section.emptyReason.coding[0].display || "No information available");
       if (section.text && section.text.div) { var doc = new DOMParser().parseFromString(section.text.div, "text/html"); detail.push(doc.body.textContent.trim()); }
@@ -94,13 +100,13 @@
     (patient.contact || []).forEach(function (contact) {
       var name = contact.name && (contact.name.text || [Array.isArray(contact.name.given) ? contact.name.given.join(" ") : "", contact.name.family || ""].filter(Boolean).join(" "));
       var phone = (contact.telecom || []).find(function (item) { return item.system === "phone"; });
-      if (name || phone) parts.push(record(name || "Name not recorded", [EmergencyCore.conceptText(contact.relationship), phone && phone.value, "Clinical record · Patient.contact"].filter(Boolean)));
+      if (name || phone) parts.push(record(name || "Name not recorded", [(contact.relationship || []).map(EmergencyCore.conceptText).filter(Boolean).join(", "), phone && phone.value, "Included in the patient-approved report"].filter(Boolean)));
     });
     resources.filter(function (resource) { return resource.resourceType === "RelatedPerson"; }).forEach(function (related) {
-      var relation = (related.relationship || []).map(EmergencyCore.conceptText).join(" ");
-      if (!/emergency|next of kin|next-of-kin/i.test(relation)) return;
+      var relation = (related.relationship || []).map(EmergencyCore.conceptText).filter(Boolean).join(", ");
       var phone = (related.telecom || []).find(function (item) { return item.system === "phone"; });
-      parts.push(record(related.name || "Name not recorded", [relation, phone && phone.value, "Clinical record · RelatedPerson"].filter(Boolean)));
+      var relatedName = Array.isArray(related.name) ? related.name[0] : related.name;
+      parts.push(record(relatedName && (relatedName.text || [relatedName.given || [], relatedName.family || ""].flat().join(" ")) || "Name not recorded", [relation, phone && phone.value, "Included in the patient-approved report"].filter(Boolean)));
     });
     var patientProvided = fromNarrative(composition, "Patient-provided information");
     if (patientProvided.includes("emergency contact")) parts.push(patientProvided);
