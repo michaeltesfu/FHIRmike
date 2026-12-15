@@ -36,7 +36,7 @@ test('shared report includes significant and potentially relevant encounters but
   const omitted = composition.section.find(section => section.title === 'Other retrieved encounters not included');
   assert.match(omitted.text.div, /1 retrieved routine encounter/);
   assert.match(omitted.text.div, /Source FHIR records were not changed/);
-  assert.equal(composition.section.find(section => section.title === 'History of past illness').entry.length, 2);
+  assert.equal(composition.section.find(section => section.title === 'Significant and potentially relevant encounters').entry.length, 2);
 });
 test('Patient keeps name, DOB and gender but excludes identifiers and addresses by default', () => {
   const {bundle} = make(); const p = shared(bundle, 'Patient');

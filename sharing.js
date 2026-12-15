@@ -7,6 +7,20 @@
   "use strict";
   var TYPE_KEYS = { AllergyIntolerance: "allergies", Condition: "conditions", MedicationRequest: "prescriptions", MedicationStatement: "reportedMeds", Encounter: "encounters", Procedure: "procedures", Observation: "observations", DiagnosticReport: "reports", Immunization: "immunizations", RelatedPerson: "contacts" };
   var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  var IPS = "http://hl7.org/fhir/uv/ips";
+  var IPS_VERSION = "2.0.1";
+  var IPS_SECTION_DISPLAYS = {
+    "11450-4": "Problem list - Reported",
+    "48765-2": "Allergies and adverse reactions Document",
+    "10160-0": "History of Medication use Narrative",
+    "11369-6": "History of Immunization note",
+    "30954-2": "Relevant diagnostic tests/laboratory data note",
+    "47519-4": "History of Procedures Document"
+  };
+  var VERIFIED_DISPLAY_FIXES = {
+    "http://www.nlm.nih.gov/research/umls/rxnorm|7980": "penicillin G",
+    "http://hl7.org/fhir/sid/cvx|140": "Influenza, split virus, trivalent, PF"
+  };
 
   function clean(value) { return value !== undefined && value !== null; }
   function pick(source, fields) {
@@ -34,6 +48,21 @@
     if (!name) return undefined;
     var result = pick(name, ["use", "text", "family", "given", "prefix", "suffix"]);
     return Object.keys(result).length ? result : undefined;
+  }
+  function normalizeVerifiedCodingDisplays(resource, notices) {
+    function visit(node) {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) { node.forEach(visit); return; }
+      if (Array.isArray(node.coding)) node.coding.forEach(function (coding) {
+        var normalized = VERIFIED_DISPLAY_FIXES[String(coding.system || "") + "|" + String(coding.code || "")];
+        if (!normalized || coding.display === normalized) return;
+        if (!node.text && coding.display) node.text = coding.display;
+        coding.display = normalized;
+        notices.push(resource.resourceType + " terminology display was normalized to the verified code display; the original source wording remains in the concept text.");
+      });
+      Object.keys(node).forEach(function (key) { if (key !== "coding") visit(node[key]); });
+    }
+    visit(resource);
   }
   function identifierType(identifier) {
     var codings = identifier && identifier.type && identifier.type.coding || [];
@@ -192,6 +221,7 @@
       notices.push(type + " was excluded because its medication could not be identified from an authorized, reviewable name or code.");
       return null;
     }
+    normalizeVerifiedCodingDisplays(projected, notices);
     return projected;
   }
   function contactCandidates(patient, relatedPeople) {
@@ -353,6 +383,68 @@
       if (note && note.text && String(note.text).trim()) notes.push({ sourceType: resource.resourceType, sourceId: sourceId, date: date || "", text: String(note.text).trim() });
     });
   }
+  function sectionItemNarrative(resource, conditions) {
+    var values = [];
+    function add(value) { if (value && String(value).trim()) values.push(String(value).trim()); }
+    var type = resource.resourceType;
+    if (type === "AllergyIntolerance") {
+      add(Core.conceptText(resource.code) || "Substance not recorded");
+      add(Core.allergyEntryLabel(resource));
+      (resource.reaction || []).forEach(function (reaction) { add((reaction.manifestation || []).map(Core.conceptText).filter(Boolean).join(", ")); });
+    } else if (type === "Condition") {
+      add(Core.conceptText(resource.code) || "Condition not recorded");
+      add(resource.clinicalStatus && "Status: " + Core.conceptText(resource.clinicalStatus));
+      add(resource.onsetDateTime && "Onset: " + Core.dateLabel(resource.onsetDateTime));
+    } else if (type === "MedicationRequest" || type === "MedicationStatement") {
+      var medication = Core.medicationSummary(resource, "urn:uuid:patient");
+      add(medication.name); add(medication.provenance); add("Status: " + medication.status);
+      add("Dose: " + (medication.dose || "not recorded")); add("Route: " + (medication.route || "not recorded"));
+      add("Frequency: " + (medication.frequency || "not recorded"));
+      add(medication.dates.join("; ") || "Medication dates not recorded");
+    } else if (type === "Observation") {
+      var finding = Core.finding(resource);
+      add(finding.name); add(finding.value); add(finding.date && "Date: " + Core.dateLabel(finding.date));
+      add(finding.referenceRange && "Reference range: " + finding.referenceRange);
+      add(finding.interpretation && "Interpretation: " + finding.interpretation);
+    } else if (type === "DiagnosticReport") {
+      add(Core.conceptText(resource.code) || "Diagnostic report"); add("Status: " + (resource.status || "not recorded"));
+      add(resource.effectiveDateTime || resource.effectivePeriod && resource.effectivePeriod.start ? "Date: " + Core.dateLabel(resource.effectiveDateTime || resource.effectivePeriod.start) : "Date not recorded");
+      add(resource.conclusion);
+    } else if (type === "Immunization") {
+      add(Core.conceptText(resource.vaccineCode) || "Vaccine not recorded");
+      add(resource.occurrenceDateTime && "Date: " + Core.dateLabel(resource.occurrenceDateTime));
+      add("Status: " + (resource.status || "not recorded"));
+    } else if (type === "Procedure") {
+      add(Core.conceptText(resource.code) || "Procedure not recorded");
+      add(resource.performedDateTime && "Date: " + Core.dateLabel(resource.performedDateTime));
+      add("Status: " + (resource.status || "not recorded"));
+      add(resource.outcome && "Outcome: " + Core.conceptText(resource.outcome));
+      add(resource.complication && "Complication: " + Core.conceptText(resource.complication));
+    } else if (type === "Encounter") {
+      var detail = Core.encounterDetails(resource, conditions);
+      add(detail.date); add(detail.type); add("Reason: " + detail.reason); add("Associated diagnosis: " + detail.diagnosis);
+      add("Outcome/disposition: " + detail.outcome); add("Status: " + detail.status);
+    } else if (type === "RelatedPerson") {
+      var name = resource.name && resource.name[0];
+      add(name && (name.text || [name.given || [], name.family || ""].flat().join(" ")));
+      add((resource.relationship || []).map(Core.conceptText).filter(Boolean).join(", "));
+    }
+    return values.filter(Boolean).join(" · ");
+  }
+  function sectionText(title, rows, state, excluded, conditions) {
+    var paragraphs = [];
+    if (rows.length) {
+      rows.forEach(function (entry) {
+        var summary = sectionItemNarrative(entry.resource, conditions);
+        if (summary) paragraphs.push("<p>" + escapeXhtml(summary) + "</p>");
+      });
+      if (state !== "ok") paragraphs.unshift("<p>Information could not be fully retrieved; this section may be incomplete.</p>");
+    } else {
+      var message = excluded ? "This information was excluded by patient choice." : state !== "ok" ? "Information could not be fully retrieved; this section may be incomplete." : "No entries were returned. This does not confirm that no relevant information exists.";
+      paragraphs.push("<p>" + escapeXhtml(message) + "</p>");
+    }
+    return { status: "generated", div: "<div xmlns=\"http://www.w3.org/1999/xhtml\">" + paragraphs.join("") + "</div>" };
+  }
   function pruneDanglingReferences(items, notices) {
     var changed = true;
     while (changed) {
@@ -398,11 +490,13 @@
     var input = [{ resource: report.patient, fullUrl: "", key: "patient", uuidKey: "Patient/patient" }];
     var routineEncounterCount = 0;
     var routineEncounterNotice = "";
+    var excludedVitalCount = 0;
     var sourceConditions = resourcesByKey.conditions && resourcesByKey.conditions.records || [];
     Object.keys(TYPE_KEYS).forEach(function (type) {
       if (type === "Immunization" && !options.includeImmunizations) return;
       var key = TYPE_KEYS[type];
       ((resourcesByKey[key] && resourcesByKey[key].records) || []).forEach(function (resource, index) {
+        if (type === "Observation" && Core.isVitalSignObservation(resource)) { excludedVitalCount++; return; }
         if (type === "Encounter") {
           var classification = Core.encounterClassification(resource, sourceConditions);
           if (classification.category === "routine") { routineEncounterCount++; return; }
@@ -415,6 +509,7 @@
       routineEncounterNotice = routineEncounterCount + " retrieved routine encounters were not included in the shared emergency report because they had no documented emergency/inpatient indicator, reason, diagnosis, hospitalization details, or link to an active recorded condition. Source FHIR records were not changed.";
       notices.push(routineEncounterNotice);
     }
+    if (excludedVitalCount) notices.push(excludedVitalCount + " vital-sign Observation(s) were excluded under EmergencyReady policy.");
     input.forEach(function (item) { inspectExtensions(item.resource, notices, blocked); });
     var projected = [];
     var sourceFullUrls = new Map();
@@ -460,11 +555,11 @@
       if (values.includes("partial") || values.some(function (state) { return ["failed", "unavailable"].includes(state); })) return "partial";
       return "ok";
     };
-    function section(title, code, rows, state, excluded) {
-      var value = { title: title, code: { coding: [{ system: "http://loinc.org", code: code, display: title }] } };
+    function section(title, code, rows, state, excluded, narrativeConditions) {
+      var value = { title: title, code: code ? { coding: [{ system: "http://loinc.org", code: code, display: IPS_SECTION_DISPLAYS[code] || title }] } : { text: title } };
       if (rows.length) value.entry = rows.map(function (entry) { return { reference: entry.fullUrl }; });
       else value.emptyReason = { coding: [{ system: "http://terminology.hl7.org/CodeSystem/list-empty-reason", code: excluded ? "withheld" : "unavailable", display: excluded ? "Excluded by patient choice" : "No information available" }] };
-      if (!rows.length || state !== "ok") value.text = { status: "generated", div: "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>" + escapeXhtml(excluded ? "Excluded by patient choice." : state !== "ok" ? "Information could not be fully retrieved; this section may be incomplete." : "No entries were returned. This does not confirm that no relevant information exists.") + "</p></div>" };
+      value.text = sectionText(title, rows, state, excluded, narrativeConditions || sourceConditions);
       return value;
     }
     var sections = [
@@ -473,9 +568,9 @@
       section("Medication summary", "10160-0", ofTypes(["MedicationRequest", "MedicationStatement"]), originalStates(["prescriptions", "reportedMeds"])),
       section("Immunizations", "11369-6", options.includeImmunizations ? ofTypes("Immunization") : [], options.includeImmunizations ? originalStates(["immunizations"]) : "ok", !options.includeImmunizations),
       section("Results", "30954-2", ofTypes(["Observation", "DiagnosticReport"]), originalStates(["observations", "reports"])),
-      section("Procedures", "47519-4", ofTypes("Procedure"), originalStates(["procedures"])),
-      section("History of past illness", "11348-0", ofTypes("Encounter"), originalStates(["encounters"]))
+      section("Procedures", "47519-4", ofTypes("Procedure"), originalStates(["procedures"]))
     ];
+    sections.push(section("Significant and potentially relevant encounters", null, ofTypes("Encounter"), originalStates(["encounters"]), false, sourceConditions));
     var contactRows = ofTypes("RelatedPerson").concat(entryList.filter(function (entry) { return entry.resource.resourceType === "Patient" && entry.resource.contact; }));
     var contactSection = { title: "Emergency contact", code: { text: "Emergency contact" } };
     if (contactRows.length) contactSection.entry = contactRows.map(function (entry) { return { reference: entry.fullUrl }; });
@@ -490,8 +585,8 @@
       if (additions && additions.note) additionsNarrative.push("Patient-provided flag or clarification (not clinician-verified; clinical record unchanged): " + additions.note);
     if (additionsNarrative.length) sections.push({ title: "Patient-provided information", code: { coding: [{ system: "http://loinc.org", code: "81338-6", display: "Patient personal characteristics Narrative" }] }, text: { status: "generated", div: "<div xmlns=\"http://www.w3.org/1999/xhtml\">" + additionsNarrative.map(function (note) { return "<p>" + escapeXhtml(note) + "</p>"; }).join("") + "</div>" } });
     if (notices.length) sections.push({ title: "Sharing scope and omissions", code: { text: "Sharing scope and omissions" }, text: { status: "generated", div: "<div xmlns=\"http://www.w3.org/1999/xhtml\">" + Array.from(new Set(notices)).map(function (note) { return "<p>" + escapeXhtml(note) + "</p>"; }).join("") + "</div>" } });
-    var composition = { resourceType: "Composition", id: uuid("composition"), status: "final", type: { coding: [{ system: "http://loinc.org", code: "60591-5", display: "Patient summary Document" }] }, subject: { reference: patientEntry.fullUrl }, date: report.generatedAt, author: [{ reference: patientEntry.fullUrl, display: "Patient-approved EmergencyReady summary" }], title: "EmergencyReady patient summary", section: sections };
-    var bundle = { resourceType: "Bundle", id: uuid("bundle"), identifier: { system: "urn:ietf:rfc:3986", value: "urn:uuid:" + uuid("bundle-identifier") }, type: "document", timestamp: report.generatedAt, entry: [{ fullUrl: "urn:uuid:" + composition.id, resource: composition }].concat(entryList) };
+    var composition = { resourceType: "Composition", id: uuid("composition"), meta: { profile: [IPS + "/StructureDefinition/Composition-uv-ips|" + IPS_VERSION] }, status: "final", type: { coding: [{ system: "http://loinc.org", code: "60591-5", display: "Patient summary Document" }] }, subject: { reference: patientEntry.fullUrl }, date: report.generatedAt, author: [{ reference: patientEntry.fullUrl, display: "Patient-approved EmergencyReady summary" }], title: "International Patient Summary", text: { status: "generated", div: "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>International Patient Summary prepared by EmergencyReady from the patient-approved, policy-filtered report.</p></div>" }, section: sections };
+    var bundle = { resourceType: "Bundle", id: uuid("bundle"), meta: { profile: [IPS + "/StructureDefinition/Bundle-uv-ips|" + IPS_VERSION] }, identifier: { system: "urn:ietf:rfc:3986", value: "urn:uuid:" + uuid("bundle-identifier") }, type: "document", timestamp: report.generatedAt, entry: [{ fullUrl: "urn:uuid:" + composition.id, resource: composition }].concat(entryList) };
     var errors = validateDocumentBundle(bundle);
     if (errors.length) throw new Error("The approved report could not be assembled safely: " + errors.join(" "));
     return bundle;
