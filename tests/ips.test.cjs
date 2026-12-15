@@ -4,9 +4,9 @@ const fixture = require('../fixtures/alex-morgan.json');
 require('../core.js');
 const Sharing = require('../sharing.js');
 
-function build(states = {}, includeFixtureRecords = true) {
+function build(states = {}, includeFixtureRecords = true, patientOverride = null) {
   const resources = Object.fromEntries(Object.values(Sharing.TYPE_KEYS).map(key => [key, {state: states[key] || 'ok', records: []}]));
-  const patient = fixture.entry.find(entry => entry.resource.resourceType === 'Patient').resource;
+  const patient = patientOverride || fixture.entry.find(entry => entry.resource.resourceType === 'Patient').resource;
   for (const {resource} of includeFixtureRecords ? fixture.entry : []) {
     const key = Sharing.TYPE_KEYS[resource.resourceType];
     if (key) resources[key].records.push(resource);
@@ -101,4 +101,11 @@ test('known terminology display corrections retain source wording and leave sour
   assert.equal(vaccine.text, 'Influenza, seasonal');
   assert.equal(JSON.stringify(fixture), original);
   assert.match(bundle.entry[0].resource.section.find(section => section.title === 'Sharing scope and omissions').text.div, /terminology display was normalized/);
+});
+
+test('missing patient name blocks an IPS share instead of fabricating identity data', () => {
+  const patient = structuredClone(fixture.entry.find(entry => entry.resource.resourceType === 'Patient').resource);
+  delete patient.name;
+  assert.throws(() => build({}, false, patient), /IPS Patient profile requires a patient name/);
+  assert.equal(patient.name, undefined);
 });

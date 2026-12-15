@@ -138,7 +138,7 @@ test('allergy wording does not convert an empty result into a negative finding',
 });
 
 test('empty, missing, and historical clinical data stays explicit', () => {
-  const patient = {resourceType: 'Patient', id: 'empty-patient', name: []};
+  const patient = {resourceType: 'Patient', id: 'empty-patient', name: [{text: 'Synthetic patient'}]};
   const emptyResources = {};
   ['conditions','allergies','prescriptions','reportedMeds','encounters','procedures','observations','reports','immunizations'].forEach(key => emptyResources[key] = {state: 'ok', records: [], count: 0});
   let counter = 0;
@@ -149,6 +149,7 @@ test('empty, missing, and historical clinical data stays explicit', () => {
   const old = Core.finding({resourceType: 'Observation', code: {text: 'Example result'}, effectiveDateTime: '2013-02-01', valueQuantity: {value: 4, unit: 'mg/L'}});
   assert.equal(old.date, '2013-02-01');
   assert.equal(Core.conceptText({text: 'No known allergies'}), 'No known allergies');
+  assert.throws(() => Sharing.createDocumentBundle({patient: {resourceType: 'Patient', id: 'missing-name', name: []}, generatedAt: '2026-12-14T12:00:00Z'}, emptyResources, {}, {includeImmunizations: true}, uuid), /IPS Patient profile requires a patient name/);
 });
 
 test('SMART Health Link parsing rejects malformed, unsupported, and expired links', () => {

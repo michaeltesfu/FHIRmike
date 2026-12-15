@@ -549,6 +549,10 @@
     if (!ready.some(function (item) { return item.resource.resourceType === "Patient"; })) throw new Error("The approved report must include patient identity.");
     if (blocked.length) throw new Error("Sharing is blocked by a privacy/security review requirement: " + Array.from(new Set(blocked)).join(" "));
     var entryList = ready.map(function (item) { return { fullUrl: "urn:uuid:" + item.newId, resource: item.resource }; });
+    var patientResource = entryList.find(function (entry) { return entry.resource.resourceType === "Patient"; });
+    if (!patientResource.resource.name || !patientResource.resource.name.some(function (name) { return !!(name.text || name.family || name.given && name.given.length); })) {
+      throw new Error("The IPS Patient profile requires a patient name. No name was available in the reviewed record, so a shareable IPS document cannot be created without inventing identity information.");
+    }
     function ofTypes(types) { var accepted = Array.isArray(types) ? types : [types]; return entryList.filter(function (entry) { return accepted.includes(entry.resource.resourceType); }); }
     var originalStates = function (keys) {
       var values = keys.map(function (key) { return (resourcesByKey[key] && resourcesByKey[key].state) || "unavailable"; });
@@ -579,7 +583,7 @@
     sections.push(contactSection);
     if (routineEncounterNotice) sections.push({ title: "Other retrieved encounters not included", code: { text: "Other retrieved encounters not included" }, text: { status: "generated", div: "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>" + escapeXhtml(routineEncounterNotice) + "</p></div>" } });
     if (options.notes && options.notes.length) sections.push({ title: "Clinical notes included", code: { text: "Reviewed clinical notes" }, text: { status: "generated", div: "<div xmlns=\"http://www.w3.org/1999/xhtml\">" + options.notes.map(function (note) { return "<p><b>" + escapeXhtml(note.sourceType + (note.date ? " · " + note.date : "")) + ":</b> " + escapeXhtml(note.text) + "</p>"; }).join("") + "</div>" } });
-    var patientEntry = entryList.find(function (entry) { return entry.resource.resourceType === "Patient"; });
+    var patientEntry = patientResource;
     var additionsNarrative = [];
     if (additions && additions.contact && (additions.contact.name || additions.contact.relationship || additions.contact.telephone)) additionsNarrative.push("Patient-provided emergency contact: " + [additions.contact.name, additions.contact.relationship, additions.contact.telephone].filter(Boolean).join("; "));
       if (additions && additions.note) additionsNarrative.push("Patient-provided flag or clarification (not clinician-verified; clinical record unchanged): " + additions.note);
