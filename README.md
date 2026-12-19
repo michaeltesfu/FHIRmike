@@ -74,7 +74,8 @@ These are reported observations for the tested sessions. They do not establish u
 
 - After the latest interface refinements, `node --test tests/clinical.test.cjs` passed 15 tests with 0 failures and 0 skipped.
 - The final permitted clinical and IPS run, `node --test tests/clinical.test.cjs tests/ips.test.cjs`, passed 23 tests with 0 failures and 0 skipped. This includes the 15 clinical tests and 8 IPS tests.
-- The historical full automated suite passed 61 tests. The complete suite was not rerun in this final review. Core and sharing regression tests and the opt-in live integration check were not run in this session.
+- On December 19, 2026, the complete local suite was independently run in macOS Terminal with Node.js v26.15.1 on commit `d59d0a015f42bab3a3d4ec817ebf1761bb98f8c6`. The command `node --test tests/*.test.cjs` passed **61 of 61** tests, with 0 failed, 0 skipped, 0 cancelled and 0 todo.
+- These automated results are separate from the reported manual browser checks and the opt-in live sharing integration check.
 - Stage 3 synthetic IPS validation is a separate historical result. It does not establish conformance for every live-generated report.
 
 ## IPS document validation
@@ -111,7 +112,7 @@ node --test tests/*.test.cjs
 
 The repository also contains a separate opt-in live sharing integration check using a synthetic fixture and a temporary link.
 
-Local tests do not establish live browser authorization, deployed QR access, time-based expiration or IPS conformance. The live integration check also does not establish 24-hour expiration.
+Local tests do not establish live browser authorization, deployed QR access, time-based expiration or IPS conformance. The live integration check also does not establish 24-hour expiration. Automated rejection of an expired link does not establish time-based expiration of a hosted share link.
 
 ## Repository guide
 
@@ -134,7 +135,7 @@ The app uses SMART on FHIR with the SMART Health IT R4 sandbox and read-only pat
 - Observe automatic 24-hour expiration over the full period. Manual revocation was verified separately.
 - The alternative patient-selection HTTP 404 was resolved and manually rechecked on localhost and staging. Broader sandbox compatibility remains unverified.
 - Investigate resource availability for affected synthetic patients without treating unavailable information as absent.
-- Run the remaining local regression checks in an appropriately permitted environment. The separate live integration check was not run in this session.
+- The complete local regression suite passed as reported above. The separate live integration check was not part of that run.
 - Validate additional synthetic live-generated IPS documents and review warnings.
 - Extend browser, accessibility and device coverage beyond the reported sessions.
 
