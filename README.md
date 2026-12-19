@@ -16,7 +16,7 @@ Emergency care may begin when a patient cannot communicate or relevant records a
 ## Environments
 
 - [Original FHIRmike site](https://michaeltesfu.github.io/FHIRmike/)
-- [Isolated staging site](https://michaeltesfu.github.io/emergencyready-staging/) — manually created from snapshot `db7af39b40ec94554d1a461517f08c8c26f2ffeb` for synthetic cross-device review.
+- [Isolated staging site](https://michaeltesfu.github.io/emergencyready-staging/) — manually created from snapshot `db7af39b40ec94554d1a461517f08c8c26f2ffeb` and subsequently updated with the routing correction. The reported staging deployment succeeded at `9165eba`.
 
 The original deployment and staging are separate. Do not record active share links, QR images, tokens or keys in documentation or issue reports.
 
@@ -52,7 +52,7 @@ For a synthetic walkthrough on the [staging site](https://michaeltesfu.github.io
 4. Create the share link. Show the QR code to a phone and open the recipient report. Keep the link and QR private.
 5. Disable the link from the original patient session and check that subsequent access is denied. Previously saved information remains outside the application's control.
 
-Patient availability and sandbox responses can vary. The alternative **Browse demo patients** route returned HTTP 404 on both localhost and deployed staging and remains unresolved.
+Patient availability and sandbox responses can vary. The alternative **Browse demo patients** route previously returned HTTP 404 after authorization. The nested launch page resolved the destination to `launch/index.html` instead of the root application entry point. The correction was manually verified on localhost and staging.
 
 ## Stage 4 verification
 
@@ -60,11 +60,12 @@ Patient availability and sandbox responses can vary. The alternative **Browse de
 
 | Environment | Observation |
 | --- | --- |
-| Local browser and deployed staging | The alternative patient-selection route returned HTTP 404 after authorization on both environments. The local Connect health record route returned to the application. |
+| Local browser and deployed staging | The alternative patient-selection route previously returned HTTP 404 after authorization. After correction, the route loaded the selected patient's report in both environments. The local Connect health record route also returned to the application. |
 | Manual review, environment not recorded | An attachment-only DiagnosticReport blocked approval and sharing under the existing safeguard. Some synthetic patients had unavailable AllergyIntolerance or RelatedPerson resources. |
 | Deployed staging | Sandbox authorization, synthetic FHIR retrieval, report preparation and review succeeded for the tested route, with some retrieval limitations. |
 | Deployed staging | Patient contact additions worked. Modifying an addition invalidated approval and the report could be approved again. |
 | Deployed staging | Link creation reported an encrypted upload and generated a QR code. A phone scanned the code and opened the readable report without SMART or GitHub login. |
+| Deployed staging | The corrected alternative route also produced a share link and QR code. A physical scan opened the recipient report on mobile. |
 | Deployed staging | Revocation succeeded and subsequent mobile access was denied. |
 
 These are reported observations for the tested sessions. They do not establish universal sandbox compatibility or automatic expiration.
@@ -72,7 +73,8 @@ These are reported observations for the tested sessions. They do not establish u
 ### Automated and historical results
 
 - After the latest interface refinements, `node --test tests/clinical.test.cjs` passed 15 tests with 0 failures and 0 skipped.
-- The historical full automated suite passed 61 tests. The complete suite has not been rerun after the latest refinements.
+- The final permitted clinical and IPS run, `node --test tests/clinical.test.cjs tests/ips.test.cjs`, passed 23 tests with 0 failures and 0 skipped. This includes the 15 clinical tests and 8 IPS tests.
+- The historical full automated suite passed 61 tests. The complete suite was not rerun in this final review. Core and sharing regression tests and the opt-in live integration check were not run in this session.
 - Stage 3 synthetic IPS validation is a separate historical result. It does not establish conformance for every live-generated report.
 
 ## IPS document validation
@@ -130,9 +132,9 @@ The app uses SMART on FHIR with the SMART Health IT R4 sandbox and read-only pat
 ## Outstanding verification
 
 - Observe automatic 24-hour expiration over the full period. Manual revocation was verified separately.
-- Resolve and recheck the alternative patient-selection HTTP 404 reproduced on localhost and deployed staging.
+- The alternative patient-selection HTTP 404 was resolved and manually rechecked on localhost and staging. Broader sandbox compatibility remains unverified.
 - Investigate resource availability for affected synthetic patients without treating unavailable information as absent.
-- Rerun the complete automated regression suite after the latest refinements.
+- Run the remaining local regression checks in an appropriately permitted environment. The separate live integration check was not run in this session.
 - Validate additional synthetic live-generated IPS documents and review warnings.
 - Extend browser, accessibility and device coverage beyond the reported sessions.
 
