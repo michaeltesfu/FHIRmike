@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Shared emergency report | EmergencyReady</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./viewer.css">
+  <script defer src="./core.js"></script>
+  <script defer src="./sharing.js"></script>
+</head>
+<body class="viewer-body">
+  <header class="topbar"><a class="brand" href="./"><span class="brand-mark">+</span> EmergencyReady</a><span class="tagline">Read-only shared report</span></header>
+  <main class="shell viewer-shell">
+    <section id="viewer-loading" class="panel loading"><span class="spinner" aria-hidden="true"></span><div><strong>Opening shared report</strong><p>Retrieving the document you were given…</p></div></section>
+    <section id="viewer-error" class="panel" hidden><div class="eyebrow">Report unavailable</div><h1>We couldn’t open this shared report.</h1><p id="viewer-error-message">Check that the complete sharing link was copied, then try again.</p><p class="muted">The report may have expired, been removed, or the hosting service may be unavailable.</p></section>
+    <section id="viewer-report" hidden>
+      <div class="viewer-title"><div class="eyebrow">Patient-approved summary · Read only</div><h1>Emergency report</h1><p id="viewer-generated" class="muted"></p></div>
+      <div id="viewer-content" class="panel"></div>
+      <p class="disclaimer">This report contains information shared by the patient. Sources and dates are shown where supplied. It may be incomplete or out of date; confirm information with the patient and their care team. This is not medical advice.</p>
+    </section>
+  </main>
+  <script defer src="./viewer.js"></script>
+</body>
+</html>

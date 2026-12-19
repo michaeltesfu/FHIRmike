@@ -3,321 +3,59 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>My summary | SMART Patient App</title>
-  <script src="https://cdn.jsdelivr.net/npm/fhirclient@3.0.1/bundle/fhir-client.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-  <style>
-    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 40rem; line-height: 1.45; padding: 0 1rem; }
-    section { margin-top: 1.5rem; }
-    h2 { font-size: 1.1rem; margin-bottom: 0.3rem; }
-    ul { margin: 0.2rem 0 0; padding-left: 1.2rem; }
-    button, textarea { font: inherit; }
-    textarea { width: 100%; min-height: 6rem; }
-    .error { color: #8a1f1f; }
-    .muted { color: #444; }
-    #qr { display: none; margin-top: 0.75rem; }
-  </style>
+  <meta name="theme-color" content="#eff5f2">
+  <title>EmergencyReady — Your health information. Ready when it matters.</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./patient.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/fhirclient@3.0.1/bundle/fhir-client.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+  <script defer src="./core.js"></script>
+  <script defer src="./sharing.js"></script>
+  <script defer src="./app.js"></script>
+  <script defer src="./patient-share-ui.js"></script>
 </head>
 <body>
-  <main>
-    <h1>My summary</h1>
-
-    <section id="signed-out">
-      <p>Sign in as the patient. This app builds an International Patient Summary from your sandbox record, then a SMART Health Link you can scan.</p>
-      <ul>
-        <li><a href="./launch.html">Sign in</a></li>
-        <li><a href="./health.html">Health check</a></li>
-      </ul>
+  <header class="topbar"><a class="brand" href="./" aria-label="EmergencyReady home"><span class="brand-mark">+</span> EmergencyReady</a><span class="tagline">Your health information. Ready when it matters.</span></header>
+  <main class="shell">
+    <section id="welcome" class="welcome panel">
+      <div class="eyebrow">Emergency health summary</div>
+      <h1>Be ready to share what matters.</h1>
+      <p>Connect your health record to prepare a summary you can review and choose to share with a healthcare professional.</p>
+      <div class="actions welcome-actions"><a class="button primary" href="./launch.html">Connect health record</a><a class="text-link" href="./launch/launch.html">Browse demo patients</a></div>
+      <p class="fineprint">Demonstration only. Uses synthetic health records and a public service to host share links.</p>
+      <div id="auth-error" class="notice error" hidden></div>
     </section>
 
-    <section id="record" hidden>
-      <h2>Patient</h2>
-      <p id="identity"></p>
+    <div id="loading" class="panel loading" hidden><span class="spinner" aria-hidden="true"></span><div><strong>Preparing your emergency report</strong><p>Reading information you authorized from your health record…</p></div></div>
 
-      <h2>Problems</h2>
-      <ul id="problems"></ul>
-      <h2>Allergies</h2>
-      <ul id="allergies"></ul>
-      <h2>Medications</h2>
-      <ul id="medications"></ul>
-      <h2>Immunizations</h2>
-      <ul id="immunizations"></ul>
-      <h2>Results</h2>
-      <ul id="results"></ul>
+    <section id="workspace" hidden>
+      <div class="page-heading"><div><div class="eyebrow">Your emergency profile</div><h1>Welcome, <span id="patient-name">patient</span></h1><p class="muted" id="patient-meta"></p></div><a class="text-link" href="./" id="sign-out">Sign out</a></div>
+      <nav class="tabs" aria-label="EmergencyReady sections"><a href="#overview" class="active">Overview</a><a href="#review">Review to share</a><a href="#sharing">Your share link</a></nav>
+      <section id="overview" class="panel"><div class="section-heading"><div><div class="eyebrow">Report prepared</div><h2>Emergency report</h2></div><span id="generated-at" class="muted small"></span></div><div id="patient-report" class="patient-report-layout"></div><details id="resource-status" class="source-status"></details></section>
 
-      <section>
-        <h2>SMART Health Link</h2>
-        <p class="muted">Creates a SMART Health Link and hosts the encrypted summary on the public SHL demo server so you can scan right away.</p>
-        <p><button id="share" type="button">Create health link</button></p>
-        <p id="share-status" class="muted"></p>
-        <textarea id="share-link" hidden readonly></textarea>
-        <p id="qr" aria-label="QR code for the SMART Health Link"></p>
+      <section id="review" class="panel review-panel"><div class="eyebrow">Before sharing</div><h2>Review and approve</h2><p>Check the information and its dates. You can add a missing contact or a short note about anything a healthcare professional should check. Your additions are marked as provided by you and stay in this browser session.</p>
+        <details class="optional-controls"><summary>Optional sharing choices</summary><label class="check-row"><input id="include-immunizations" type="checkbox" checked> Include immunization information in the shared document</label><label id="mrn-choice-row" class="check-row" hidden><input id="include-mrn" type="checkbox"> Include this source-system medical record number in the shared document</label><p id="mrn-choice-source" class="muted small"></p></details>
+        <section class="addition-form"><h3>Emergency contacts from your record</h3><p class="muted small">Contacts explicitly coded as emergency or next of kin can be included. Confirm a contact if the source record does not say whether they should be contacted in an emergency.</p><div id="contact-confirmations"></div><form id="patient-additions"><h3>Add a missing emergency contact</h3><div class="form-grid"><label>Name<input id="contact-name" autocomplete="name"></label><label>Relationship<input id="contact-relationship"></label><label>Telephone<input id="contact-telephone" type="tel" autocomplete="tel"></label></div><h3>Clarify or flag something in your record</h3><label>What may be inaccurate, or what should a healthcare professional know?<textarea id="patient-note" rows="3" maxlength="500" placeholder="Keep this brief. It will be marked as patient-provided."></textarea></label><button class="button secondary" type="submit">Save additions for this session</button><p id="addition-status" class="muted small" aria-live="polite"></p></form></section>
+        <div class="approval"><h3>Report approval</h3><p id="sharing-policy-error" class="notice error" hidden></p><label class="check-row"><input id="approve-check" type="checkbox"> I reviewed the emergency report and approve sharing the information shown above, including its stated omissions and patient-provided information.</label><button id="approve" class="button primary" type="button" disabled>Approve report</button><p id="approval-status" class="muted small" aria-live="polite">Approval is required before a share link can be created.</p></div>
       </section>
 
-      <p><a href="./" id="sign-out">Sign out</a></p>
+      <section id="sharing" class="panel"><div class="eyebrow">Report sharing</div><h2>Share your approved report</h2><p>Create a link to the report you approved. Keep the link private because anyone with it may be able to open the report.</p>
+        <p class="share-expiry-note">The link is configured to expire after 24 hours. Automatic expiry has not been verified. You can disable the link from this page during the current session.</p>
+        <button id="share" class="button primary" type="button" disabled>Create share link</button>
+        <div class="share-status-block"><strong>Link status</strong><p id="share-status" class="muted" aria-live="polite">No share link created yet.</p></div>
+        <label id="share-link-label" class="share-link" hidden>Share link<input id="share-link" readonly></label>
+        <div id="share-link-actions" class="share-link-actions" hidden>
+          <button id="copy-share-link" class="button secondary" type="button">Copy share link</button>
+          <a id="open-shared-report" class="button secondary" target="_blank" rel="noopener noreferrer">Open shared report</a>
+          <p id="copy-share-feedback" class="muted small" aria-live="polite"></p>
+        </div>
+        <div id="qr" class="qr" aria-label="QR code for the approved emergency report"></div>
+        <p id="share-help" class="fineprint" hidden>Show the QR code to your healthcare professional. They can scan it to open the read-only report without your sign-in.</p>
+        <button id="revoke-share" class="button secondary" type="button" hidden>Disable this share link</button>
+      </section>
+      <footer class="disclaimer">EmergencyReady shares documented information. It does not provide diagnoses, treatment advice or emergency decision support. If this is an emergency, contact local emergency services.</footer>
     </section>
-
-    <p id="error" class="error" hidden></p>
+    <footer class="welcome-footer"><a href="./health.html">Hosting health check</a><span>Static GitHub Pages demonstration</span></footer>
   </main>
-  <script>
-    var params = new URLSearchParams(location.search);
-    var cameBackFromAuth = params.has("code") || params.has("error") || params.has("state");
-    var summary = null;
-
-    FHIR.oauth2.ready()
-      .then(loadSummary)
-      .then(showSummary)
-      .catch(function (error) {
-        if (cameBackFromAuth) showError(error);
-      });
-
-    document.getElementById("sign-out").addEventListener("click", function (event) {
-      event.preventDefault();
-      sessionStorage.clear();
-      location.href = "./";
-    });
-
-    document.getElementById("share").addEventListener("click", function () {
-      createHealthLink(summary).catch(function (error) {
-        document.getElementById("share-status").textContent = error.message || String(error);
-      });
-    });
-
-    // The sandbox does not implement Patient/$summary. These reads are the
-    // sections of an International Patient Summary, scoped to the signed-in patient.
-    function loadSummary(client) {
-      var id = client.patient.id;
-      return Promise.all([
-        client.patient.read(),
-        search(client, "Condition", id),
-        search(client, "AllergyIntolerance", id),
-        search(client, "MedicationRequest", id),
-        search(client, "Immunization", id),
-        search(client, "Observation", id)
-      ]).then(function (rows) {
-        summary = {
-          patient: rows[0],
-          problems: rows[1],
-          allergies: rows[2],
-          medications: rows[3],
-          immunizations: rows[4],
-          results: rows[5]
-        };
-        return summary;
-      });
-    }
-
-    function search(client, type, patientId) {
-      return client.request(type + "?patient=" + encodeURIComponent(patientId) + "&_count=20")
-        .then(function (bundle) {
-          return ((bundle && bundle.entry) || []).map(function (entry) { return entry.resource; }).filter(Boolean);
-        })
-        .catch(function () { return []; });
-    }
-
-    function showSummary(data) {
-      document.getElementById("signed-out").hidden = true;
-      document.getElementById("record").hidden = false;
-      var patient = data.patient;
-      document.getElementById("identity").textContent = [
-        formatName(patient),
-        patient.gender || "gender not recorded",
-        patient.birthDate || "birth date not recorded",
-        formatAge(patient.birthDate)
-      ].join(" · ");
-      fillList("problems", data.problems, function (item) { return codeText(item.code); });
-      fillList("allergies", data.allergies, function (item) { return codeText(item.code); });
-      fillList("medications", data.medications, medicationName);
-      fillList("immunizations", data.immunizations, function (item) { return codeText(item.vaccineCode); });
-      fillList("results", data.results, resultLine);
-    }
-
-    function fillList(id, items, label) {
-      var list = document.getElementById(id);
-      list.textContent = "";
-      if (!items.length) {
-        var empty = document.createElement("li");
-        empty.textContent = "None recorded";
-        list.appendChild(empty);
-        return;
-      }
-      items.forEach(function (item) {
-        var li = document.createElement("li");
-        li.textContent = label(item) || "Unnamed";
-        list.appendChild(li);
-      });
-    }
-
-    // SMART Health Link: encrypt the IPS, host it on the public SHL demo API,
-    // then put that short manifest URL in the link. Spec:
-    // https://hl7.org/fhir/uv/smart-health-cards-and-links/links-specification.html
-    async function createHealthLink(data) {
-      var status = document.getElementById("share-status");
-      status.textContent = "Encrypting the summary…";
-      var jose = await import("https://cdn.jsdelivr.net/npm/jose@4.15.5/+esm");
-      var bundle = ipsBundle(data);
-      var keyBytes = crypto.getRandomValues(new Uint8Array(32));
-      var key = base64url(keyBytes);
-      var token = await new jose.CompactEncrypt(new TextEncoder().encode(JSON.stringify(bundle)))
-        .setProtectedHeader({ alg: "dir", enc: "A256GCM", cty: "application/fhir+json" })
-        .encrypt(keyBytes);
-
-      status.textContent = "Hosting the encrypted file…";
-      var created = await fetch("https://api.vaxx.link/api/shl", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{}"
-      });
-      if (!created.ok) throw new Error("Could not create a health link (" + created.status + ").");
-      var shl = await created.json();
-      var uploaded = await fetch("https://api.vaxx.link/api/shl/" + encodeURIComponent(shl.id) + "/file", {
-        method: "POST",
-        headers: {
-          "content-type": "application/fhir+json",
-          authorization: "Bearer " + shl.managementToken
-        },
-        body: token
-      });
-      if (!uploaded.ok) throw new Error("Could not host the encrypted summary (" + uploaded.status + ").");
-
-      var payload = {
-        url: "https://api.vaxx.link/api/shl/" + shl.id,
-        key: key,
-        label: "International Patient Summary"
-      };
-      var shlink = "shlink:/" + base64url(JSON.stringify(payload));
-      var viewer = "https://viewer.tcpdev.org/shlink.html#" + shlink;
-
-      var box = document.getElementById("share-link");
-      box.hidden = false;
-      box.value = viewer;
-      await drawQr(viewer);
-      status.textContent = "Scan this code, or copy the link.";
-    }
-
-    function drawQr(text) {
-      var holder = document.getElementById("qr");
-      holder.style.display = "block";
-      holder.textContent = "";
-      new QRCode(holder, {
-        text: text,
-        width: 240,
-        height: 240,
-        correctLevel: QRCode.CorrectLevel.L
-      });
-    }
-
-    function ipsBundle(data) {
-      var patient = data.patient;
-      var entries = [entry(patient)];
-      var problems = data.problems.map(entry);
-      var allergies = data.allergies.map(entry);
-      var medications = data.medications.map(entry);
-      var immunizations = data.immunizations.map(entry);
-      var results = data.results.map(entry);
-      entries = entries.concat(problems, allergies, medications, immunizations, results);
-
-      var composition = {
-        resourceType: "Composition",
-        status: "final",
-        type: loinc("60591-5", "Patient summary Document"),
-        subject: { reference: "urn:uuid:" + patient.id },
-        date: new Date().toISOString(),
-        title: "International Patient Summary",
-        author: [{ display: "SMART Patient App" }],
-        section: [
-          section("Problems", "11450-4", problems),
-          section("Allergies and intolerances", "48765-2", allergies),
-          section("Medications", "10160-0", medications),
-          section("Immunizations", "11369-6", immunizations),
-          section("Results", "30954-2", results)
-        ]
-      };
-      entries.unshift(entry(composition));
-
-      return {
-        resourceType: "Bundle",
-        type: "document",
-        timestamp: new Date().toISOString(),
-        entry: entries
-      };
-    }
-
-    function entry(resource) {
-      if (!resource.id) resource.id = crypto.randomUUID();
-      return { fullUrl: "urn:uuid:" + resource.id, resource: resource };
-    }
-
-    function section(title, code, entries) {
-      var section = { title: title, code: loinc(code, title) };
-      if (entries.length) {
-        section.entry = entries.map(function (item) { return { reference: item.fullUrl }; });
-      } else {
-        section.emptyReason = { text: "No information available" };
-      }
-      return section;
-    }
-
-    function loinc(code, display) {
-      return { coding: [{ system: "http://loinc.org", code: code, display: display }] };
-    }
-
-    function codeText(codeable) {
-      if (!codeable) return "";
-      if (codeable.text) return codeable.text;
-      var coding = (codeable.coding || [])[0];
-      return (coding && (coding.display || coding.code)) || "";
-    }
-
-    function medicationName(resource) {
-      return codeText(resource.medicationCodeableConcept)
-        || (resource.medicationReference && resource.medicationReference.display)
-        || "Medication";
-    }
-
-    function resultLine(resource) {
-      var name = codeText(resource.code) || "Result";
-      var quantity = resource.valueQuantity;
-      if (quantity && quantity.value != null) {
-        return name + ": " + quantity.value + (quantity.unit ? " " + quantity.unit : "");
-      }
-      if (resource.valueString) return name + ": " + resource.valueString;
-      return name;
-    }
-
-    function formatName(patient) {
-      var names = Array.isArray(patient.name) ? patient.name : [];
-      var name = names.filter(function (item) { return item.use === "official"; })[0] || names[0];
-      if (!name) return "Name not recorded";
-      if (name.text) return name.text;
-      var given = Array.isArray(name.given) ? name.given.join(" ") : "";
-      return (given + " " + (name.family || "")).trim() || "Name not recorded";
-    }
-
-    function formatAge(birthDate) {
-      if (!birthDate) return "age not recorded";
-      var parts = birthDate.split("-");
-      var year = Number(parts[0]);
-      var month = Number(parts[1] || 1) - 1;
-      var day = Number(parts[2] || 1);
-      var today = new Date();
-      var age = today.getFullYear() - year;
-      if (today.getMonth() < month || (today.getMonth() === month && today.getDate() < day)) age -= 1;
-      return age + " years";
-    }
-
-    function base64url(value) {
-      var bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
-      var binary = "";
-      bytes.forEach(function (byte) { binary += String.fromCharCode(byte); });
-      return btoa(binary).replace(/=+$/g, "").replace(/\+/g, "-").replace(/\//g, "_");
-    }
-
-    function showError(error) {
-      var node = document.getElementById("error");
-      node.hidden = false;
-      node.textContent = (error && error.message) || String(error);
-    }
-  </script>
 </body>
 </html>
