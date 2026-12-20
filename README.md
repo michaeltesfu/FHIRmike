@@ -27,6 +27,7 @@ The original deployment and staging are separate. Do not record active share lin
 3. Add an emergency contact or short clarification if needed. Patient-provided information is labeled and remains in the page session.
 4. Review the policy-filtered report and explicitly approve it. Changes to included information or sharing choices require approval again.
 5. Create the share link and QR code. A recipient can open the read-only report without the patient's SMART session. The patient can disable the link while the originating session remains open.
+6. The recipient can print or save the rendered, patient-approved report as a PDF.
 
 FHIR searches report loading, empty, failed, unavailable and partial results independently. An empty or unavailable allergy result does not establish that the patient has no allergies. Prescriptions are distinguished from reported use, and stopped orders are identified. Dates and details are shown when documented.
 
@@ -40,7 +41,15 @@ Supported fields are selected by resource type. Unreviewed extensions and source
 
 Emergency contacts are included when the recorded relationship identifies an emergency contact or next of kin, or after the patient confirms an ambiguous contact. Patient-entered contacts and clarifications are labeled as patient-provided. Clinical notes included in the report remain visible for review. Patient additions are not written back to the FHIR server and are lost when the page session ends.
 
-The approved FHIR document is encrypted in the browser and shared through the demonstration service. Possession of a valid share link may permit access. Keep it private. Disabling the link prevents subsequent access through that link when revocation succeeds. It cannot erase information already downloaded, saved, photographed or otherwise copied by a recipient. The disable control is available during the originating session. A 24-hour expiry is configured, and automatic expiration remains unverified.
+The approved FHIR document is encrypted in the browser and shared through the demonstration service. Possession of a valid share link may permit access. Keep it private. Disabling the link prevents subsequent access through that link when revocation succeeds. It cannot erase information already downloaded, saved, printed, photographed or otherwise copied by a recipient, including exported PDFs. The disable control is available during the originating session. A 24-hour expiry is configured, and automatic expiration remains unverified.
+
+## Recipient print and PDF options
+
+The recipient can choose **Emergency Summary** for a concise, rapid review or **Detailed Medical Report** for a more comprehensive view of available clinical history. The detailed option includes an optional expanded source appendix.
+
+The exports use the already rendered, patient-approved recipient report. Compact tables and chronological organization make the information easier to review, with source dates, patient-provided labels and missing or unavailable information identified where applicable.
+
+The recipient heading and PDF headers no longer use the “International Patient Summary” label. This presentation change leaves the underlying FHIR IPS implementation in place. Independent IPS validation of the exported PDFs has not been reported.
 
 ## Demonstration walkthrough
 
@@ -67,15 +76,16 @@ Patient availability and sandbox responses can vary. The alternative **Browse de
 | Deployed staging | Link creation reported an encrypted upload and generated a QR code. A phone scanned the code and opened the readable report without SMART or GitHub login. |
 | Deployed staging | The corrected alternative route also produced a share link and QR code. A physical scan opened the recipient report on mobile. |
 | Deployed staging | Revocation succeeded and subsequent mobile access was denied. |
+| Deployed staging | Emergency Summary and Detailed Medical Report PDF exports both succeeded. The corrected recipient report and PDF headings were confirmed. |
 
 These are reported observations for the tested sessions. They do not establish universal sandbox compatibility or automatic expiration.
 
 ### Automated and historical results
 
-- After the latest interface refinements, `node --test tests/clinical.test.cjs` passed 15 tests with 0 failures and 0 skipped.
+- After the earlier interface refinements, `node --test tests/clinical.test.cjs` passed 15 tests with 0 failures and 0 skipped.
 - The final permitted clinical and IPS run, `node --test tests/clinical.test.cjs tests/ips.test.cjs`, passed 23 tests with 0 failures and 0 skipped. This includes the 15 clinical tests and 8 IPS tests.
 - On December 19, 2026, the complete local suite was independently run in macOS Terminal with Node.js v26.15.1 on commit `d59d0a015f42bab3a3d4ec817ebf1761bb98f8c6`. The command `node --test tests/*.test.cjs` passed **61 of 61** tests, with 0 failed, 0 skipped, 0 cancelled and 0 todo.
-- These automated results are separate from the reported manual browser checks and the opt-in live sharing integration check.
+- These results precede the latest PDF changes. No post-PDF full-suite result was supplied. Manual PDF and browser checks are separate from automated testing and the opt-in live sharing integration check.
 - Stage 3 synthetic IPS validation is a separate historical result. It does not establish conformance for every live-generated report.
 
 ## IPS document validation
@@ -123,6 +133,7 @@ Local tests do not establish live browser authorization, deployed QR access, tim
 | `core.js` | FHIR formatting, pagination and clinical selection helpers |
 | `sharing.js` | Report projection, references and approval snapshots |
 | `viewer.html`, `viewer.js`, `viewer.css` | Read-only recipient viewer |
+| `viewer-print.js` | Recipient print and PDF export presentation |
 | `styles.css` | Shared styling |
 | `fixtures/alex-morgan.json` | Synthetic FHIR collection for tests |
 | `tests/` | Clinical, core, IPS and sharing regression tests and opt-in integration check |
@@ -137,6 +148,7 @@ The app uses SMART on FHIR with the SMART Health IT R4 sandbox and read-only pat
 - Investigate resource availability for affected synthetic patients without treating unavailable information as absent.
 - The complete local regression suite passed as reported above. The separate live integration check was not part of that run.
 - Validate additional synthetic live-generated IPS documents and review warnings.
+- Run the full local regression suite after the latest PDF changes.
 - Extend browser, accessibility and device coverage beyond the reported sessions.
 
 The public demonstration sharing service and static hosting are unsuitable for real patient information. Session-only additions are not backed up.
