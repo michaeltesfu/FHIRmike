@@ -131,8 +131,8 @@
           "resolved or unclassified conditions and expanded source records. " +
           "See the detailed report.";
   
-        const detailedNote =
-          "Detailed report. Expanded source appendix not included.";
+          const detailedNote =
+          "Detailed report includes expanded source documentation and exact recorded investigation values when available.";
   
         note.textContent =
           (summary ? summaryNote : detailedNote) + permanent;
@@ -173,57 +173,16 @@
         main.appendChild(sourceNotes(source, doc, summary));
         main.appendChild(copyContent(disclaimer, doc));
         doc.body.appendChild(main);
-  
-        // The appendix is removed unless explicitly selected.
-  
-        let checkbox = null;
-        let appendix = null;
-  
-        if (!summary) {
-          checkbox = doc.createElement("input");
-          checkbox.type = "checkbox";
-          checkbox.defaultChecked = false;
-          checkbox.checked = false;
-  
-          const option = doc.createElement("label");
-  
-          option.append(
-            checkbox,
-            " Include original narratives and structured source details"
-          );
-  
-          actions.appendChild(option);
-          appendix = makeAppendix(source, content, doc);
-        }
-  
-        function syncAppendix() {
-          if (!checkbox || !appendix) return;
-  
-          if (checkbox.checked) {
-            if (!appendix.isConnected) {
-              main.appendChild(appendix);
-            }
-  
-            note.textContent =
-              "Detailed report with expanded source appendix." + permanent;
-          } else {
-            appendix.remove();
-            note.textContent = detailedNote + permanent;
-          }
-        }
-  
-        if (checkbox) {
-          checkbox.addEventListener("change", syncAppendix);
-        }
-  
-        win.addEventListener("beforeprint", syncAppendix);
-  
-        print.addEventListener("click", function () {
-          syncAppendix();
-          win.print();
-        });
-  
-        syncAppendix();
+
+  // Include expanded source documentation in the detailed report.
+if (!summary) {
+  main.appendChild(makeAppendix(source, content, doc));
+}
+
+// Open the print and PDF-saving dialog.
+print.addEventListener("click", function () {
+  win.print();
+});
         win.opener = null;
   
       } catch (_) {
@@ -845,7 +804,7 @@
     }
   
     // Replace lengthy technical duplication with concise notices.
-    // Full source documentation remains available in the optional appendix.
+    // Full source documentation is included in the detailed report appendix.
   
     function sourceNotes(source, doc, summary) {
       const out = doc.createElement("section");
@@ -964,14 +923,14 @@
             ? "Confirm information with the patient or source records. " +
               "Additional source details are available in the detailed report and original viewer."
             : "Confirm information with the patient or source records. " +
-              "Full source notices and original narratives are available in the optional appendix."
+                "Additional source documentation and exact recorded investigation values, where available, are included in the appendix."
         )
       );
   
       return out;
     }
   
-    // Construct the optional expanded appendix.
+   // Construct the optional expanded appendix.
   
     function makeAppendix(source, content, doc) {
       const appendix = element(
