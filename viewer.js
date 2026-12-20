@@ -39,7 +39,7 @@
     if (!patient) throw new Error("The shared summary does not include patient identity information.");
     var resources = entries.map(function (e) { return e.resource; }).filter(Boolean);
     var name = EmergencyCore.displayName(patient);
-    document.getElementById("viewer-generated").textContent = composition.date ? "Generated " + EmergencyCore.dateLabel(composition.date) + " · " + composition.title : composition.title || "Generation date not recorded";
+    document.getElementById("viewer-generated").textContent = composition.date ? "Generated " + EmergencyCore.dateLabel(composition.date) : "Generation date not recorded";
     var identity = '<header class="recipient-identity"><div class="eyebrow">Patient</div><h2>' + escapeHtml(name) + '</h2><p>' +
       escapeHtml([patient.birthDate && "Date of birth: " + EmergencyCore.dateLabel(patient.birthDate), patient.gender && "Gender: " + patient.gender].filter(Boolean).join(" · ")) + '</p></header>';
     var overview = [
