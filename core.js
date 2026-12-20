@@ -286,11 +286,14 @@
     try {
       while (url) {
         var bundle = await fetchPage(url);
-        if (!bundle || bundle.resourceType !== "Bundle" || (bundle.type && bundle.type !== "searchset") || !Array.isArray(bundle.entry)) throw new Error("Invalid FHIR search response");
+        if (!bundle || bundle.resourceType !== "Bundle" || (bundle.type && bundle.type !== "searchset")) throw new Error("Invalid FHIR search response");
+        var entries = bundle.entry;
+        if (entries === undefined && bundle.type === "searchset" && bundle.total === 0) entries = [];
+        if (!Array.isArray(entries)) throw new Error("Invalid FHIR search response");
         var self = (bundle.link || []).find(function (link) { return link.relation === "self" && link.url; });
         if (!serverUrl && pages === 0 && self) allowedOrigin = new URL(self.url, typeof location !== "undefined" ? location.href : "http://localhost").origin;
         pages++;
-        bundle.entry.forEach(function (entry) {
+        entries.forEach(function (entry) {
           var resource = entry && entry.resource;
           if (!resource || !resource.resourceType) { partialReason = partialReason || "Some search entries were invalid."; return; }
           if (expectedType && resource.resourceType !== expectedType) { partialReason = partialReason || "The server returned unexpected resource types."; return; }

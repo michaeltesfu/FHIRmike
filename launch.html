@@ -26,11 +26,24 @@
     // A different iss on the query string wins, so the SMART Launcher can
     // still start this same page.
     var launchOptions = [
-      3, "", "", "AUTO",
-      0, 0, 0,
-      "", "", "", "", "", "", "",
-      0, 1, ""
-    ];
+  3,
+  [
+    "d00b080d-706e-4cd8-ae87-6531e798b1fd", // Ali Herman
+    "ae6225ec-c4c0-400f-bbcd-4aba181be869", // Margarita Montalvo
+    "bf3cb50a-d753-4ddc-ad83-839250edcba9", // Angelita Howe
+    "0488ce70-f68d-45fb-b6a5-29684d0e4f35", // Carin Schowalter
+    "f3721a5a-dfae-4933-b2fd-b001210c6b3b", // Jenna Hagenes
+    "4e8ed886-fd5f-40bb-8feb-f339b04d853a", // Alberto Atencio
+    "2b729cb8-0713-4dec-9dfb-ae0aecb28fb4", // Alfonso Dietrich
+    "57a5a683-f51e-4976-ad1d-c2c4d3385cec", // Beatriz Salazar
+    "05feb4fd-d431-4977-841c-50bd0afc0183", // Catina Witting
+    "9ceb9c47-030c-4ef2-a7d6-97f2c5676644"  // Bernardo Ordóñez
+  ].join(","),
+  "", "AUTO",
+  0, 0, 0,
+  "", "", "", "", "", "", "",
+  0, 1, ""
+];
 
     var sandboxIss = "https://launch.smarthealthit.org/v/r4/sim/"
       + btoa(JSON.stringify(launchOptions)).replace(/=+$/g, "").replace(/\+/g, "-").replace(/\//g, "_")
