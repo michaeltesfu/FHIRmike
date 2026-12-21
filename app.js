@@ -140,8 +140,8 @@
     if (!contact && !additions.contact && !loading) issues.push("No emergency contact is shown. You can add one below.");
     host.hidden = !loading && !issues.length;
     host.innerHTML = loading ? '<p class="patient-loading-note">Preparing your emergency report…</p>' : issues.length ?
-      '<details class="patient-completeness"><summary><span>Some information may be incomplete.</span> <span class="patient-details-link">View details</span></summary><ul>' +
-        issues.map(function (issue) { return '<li>' + escapeHtml(issue) + '</li>'; }).join("") + '</ul></details>' : "";
+      '<div class="patient-completeness"><strong>Some information may be incomplete.</strong><ul>' +
+        issues.map(function (issue) { return '<li>' + escapeHtml(issue) + '</li>'; }).join("") + '</ul></div>' : "";
   }
   function patientCategory(key) {
     return {
@@ -192,9 +192,10 @@
       sectionCard("Previous procedures", procedureBody(), "procedures", false),
       sectionCard("Tests and results", investigationsBody(), "investigations", false),
       sectionCard("Immunizations", listBody(records("immunizations"), function (r) { return item(C.conceptText(r.vaccineCode) || "Vaccine not recorded", [r.occurrenceDateTime && C.dateLabel(r.occurrenceDateTime), "Clinical record"].filter(Boolean)); }, "immunizations"), "immunizations", false),
-      plainSection("Patient-provided information", compositionNarrative("Patient-provided information"), false),
-      plainSection("Source details, omissions and limitations", sourceDetails, false)
+      plainSection("Patient-provided information", compositionNarrative("Patient-provided information"), false)
     ].join("");
+    var sourceHost = document.getElementById("summary-source-details");
+    if (sourceHost) sourceHost.innerHTML = sourceDetails;
     var target = document.getElementById(hostId);
     var identity = '<header class="patient-identity"><div class="eyebrow">Patient</div><h3>' + escapeHtml(C.displayName(patient)) + '</h3><p>' + escapeHtml(patient.birthDate ? "Date of birth: " + C.dateLabel(patient.birthDate) : "Date of birth not recorded") + (patient.gender ? ' · Gender: ' + escapeHtml(patient.gender) : '') + '</p></header>';
     target.innerHTML = identity + '<div id="readiness" aria-live="polite" hidden></div>' +
@@ -367,7 +368,7 @@
   }
   function renderStates() {
     var host = document.getElementById("resource-status");
-    host.innerHTML = '<summary>Record information details</summary><div class="record-status-list">' + categories.map(function (pair) {
+    host.innerHTML = '<summary>Technical record details</summary><div class="record-status-list">' + categories.map(function (pair) {
       var s = status(pair[0]);
       var label = s.state === "ok" ? (s.count ? s.count + (s.count === 1 ? " entry returned" : " entries returned") : "No entries returned") :
         s.state === "loading" ? "Loading" : s.state === "partial" ? "Partially loaded" : s.state === "unavailable" ? "Unavailable" : "Could not load";

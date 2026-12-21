@@ -19,10 +19,10 @@
   <main class="shell">
     <section id="welcome" class="welcome panel">
       <div class="eyebrow">Emergency health summary</div>
-      <h1>Be ready to share what matters.</h1>
-      <p>Select a synthetic health record to prepare a summary you can review and choose to share with a healthcare professional.</p>
-      <div class="actions welcome-actions"><a class="button primary" href="./launch.html">Connect health record</a></div>
-      <p class="fineprint">Demonstration only. Uses synthetic health records and a public service to host share links.</p>
+      <h1>Be ready, even when you cannot speak for yourself.</h1>
+      <p>Make your essential health information accessible to healthcare professionals before an emergency happens.</p>
+      <div class="actions welcome-actions"><a class="button primary" href="./launch.html">Connect your health record</a></div>
+      <p class="fineprint">Demonstration only. Uses synthetic health records and a public service to host share links. Do not use real patient information.</p>
       <div id="auth-error" class="notice error" hidden></div>
     </section>
 
@@ -31,7 +31,7 @@
     <section id="workspace" hidden>
       <div class="page-heading"><div><div class="eyebrow">Your emergency profile</div><h1>Welcome, <span id="patient-name">patient</span></h1><p class="muted" id="patient-meta"></p></div><a class="text-link" href="./" id="sign-out">Sign out</a></div>
       <nav class="tabs" aria-label="EmergencyReady sections"><a href="#overview" class="active">Overview</a><a href="#review">Review to share</a><a href="#sharing">Your share link</a></nav>
-      <section id="overview" class="panel"><div class="section-heading"><div><div class="eyebrow">Report prepared</div><h2>Emergency report</h2></div><span id="generated-at" class="muted small"></span></div><div id="patient-report" class="patient-report-layout"></div><details id="resource-status" class="source-status"></details></section>
+      <section id="overview" class="panel"><div class="section-heading"><div><div class="eyebrow">Report prepared</div><h2>Emergency report</h2></div><span id="generated-at" class="muted small"></span></div><div id="patient-report" class="patient-report-layout"></div><details class="summary-about"><summary>About your health summary</summary><p class="muted small">See where the information came from, what was included and any limitations.</p><div id="summary-source-details"></div><details id="resource-status" class="source-status"></details></details></section>
 
       <section id="review" class="panel review-panel"><div class="eyebrow">Before sharing</div><h2>Review and approve</h2><p>Check the information and its dates. You can add a missing contact or a short note about anything a healthcare professional should check. Your additions are marked as provided by you and stay in this browser session.</p>
         <details class="optional-controls"><summary>Optional sharing choices</summary><label class="check-row"><input id="include-immunizations" type="checkbox" checked> Include immunization information in the shared document</label><label id="mrn-choice-row" class="check-row" hidden><input id="include-mrn" type="checkbox"> Include this source-system medical record number in the shared document</label><p id="mrn-choice-source" class="muted small"></p></details>

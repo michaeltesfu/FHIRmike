@@ -209,3 +209,38 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.summary-about {
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.summary-about > summary,
+.summary-about .source-status > summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.summary-about > summary {
+  font-size: 20px;
+}
+
+.summary-about summary:focus-visible {
+  outline: 3px solid #78bdb0;
+  outline-offset: 3px;
+}
+
+.patient-completeness {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-left: 3px solid #b38a43;
+  background: #f8f5ed;
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.patient-completeness ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
