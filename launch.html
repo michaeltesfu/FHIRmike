@@ -3,14 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sign in | SMART Patient App</title>
+  <title>Connect your health record | EmergencyReady</title>
+  <link rel="stylesheet" href="./styles.css">
   <script src="https://cdn.jsdelivr.net/npm/fhirclient@3.0.1/bundle/fhir-client.js"></script>
 </head>
 <body>
-  <main>
-    <h1>Starting patient sign-in…</h1>
-    <p>You are leaving this page for the SMART sandbox. Sign in there as the patient, then the sandbox sends you back here.</p>
-    <p id="error"></p>
+  <header class="topbar"><a class="brand" href="./"><span class="brand-mark">+</span> EmergencyReady</a><span class="tagline">Secure SMART connection</span></header>
+  <main class="shell">
+    <section class="panel welcome">
+      <div class="eyebrow">SMART on FHIR · R4 sandbox</div>
+      <h1>Connect your health record.</h1>
+      <p>You’ll continue to the SMART sandbox to sign in with a synthetic patient. When access is approved, EmergencyReady reads the information you authorized and brings you back here.</p>
+      <div class="loading"><span class="spinner" aria-hidden="true"></span><div><strong id="launch-status">Starting secure sign-in…</strong><p>No clinical data is changed.</p></div></div>
+      <p id="error" class="notice error" hidden></p>
+      <p><a class="text-link" href="./">Return to EmergencyReady</a></p>
+    </section>
   </main>
   <script>
     // Patient standalone against the SMART Health IT R4 sandbox.
@@ -19,11 +26,24 @@
     // A different iss on the query string wins, so the SMART Launcher can
     // still start this same page.
     var launchOptions = [
-      3, "", "", "AUTO",
-      0, 0, 0,
-      "", "", "", "", "", "", "",
-      0, 1, ""
-    ];
+  3,
+  [
+    "d00b080d-706e-4cd8-ae87-6531e798b1fd", // Ali Herman
+    "ae6225ec-c4c0-400f-bbcd-4aba181be869", // Margarita Montalvo
+    "bf3cb50a-d753-4ddc-ad83-839250edcba9", // Angelita Howe
+    "0488ce70-f68d-45fb-b6a5-29684d0e4f35", // Carin Schowalter
+    "f3721a5a-dfae-4933-b2fd-b001210c6b3b", // Jenna Hagenes
+    "4e8ed886-fd5f-40bb-8feb-f339b04d853a", // Alberto Atencio
+    "2b729cb8-0713-4dec-9dfb-ae0aecb28fb4", // Alfonso Dietrich
+    "57a5a683-f51e-4976-ad1d-c2c4d3385cec", // Beatriz Salazar
+    "05feb4fd-d431-4977-841c-50bd0afc0183", // Catina Witting
+    "9ceb9c47-030c-4ef2-a7d6-97f2c5676644"  // Bernardo Ordóñez
+  ].join(","),
+  "", "AUTO",
+  0, 0, 0,
+  "", "", "", "", "", "", "",
+  0, 1, ""
+];
 
     var sandboxIss = "https://launch.smarthealthit.org/v/r4/sim/"
       + btoa(JSON.stringify(launchOptions)).replace(/=+$/g, "").replace(/\+/g, "-").replace(/\//g, "_")
@@ -35,14 +55,16 @@
       // Public client. The sandbox does not require a registered secret.
       clientId: "my_web_app",
       // launch/patient asks the sandbox to pick the patient during sign-in.
-      scope: "launch/patient openid fhirUser patient/Patient.read patient/AllergyIntolerance.read patient/Condition.read patient/MedicationRequest.read patient/Immunization.read patient/Observation.read",
+      scope: "launch/patient openid fhirUser patient/Patient.read patient/AllergyIntolerance.read patient/Condition.read patient/MedicationRequest.read patient/MedicationStatement.read patient/Encounter.read patient/Procedure.read patient/Observation.read patient/DiagnosticReport.read patient/Immunization.read patient/RelatedPerson.read",
       // Must be this app's index.html. fhir-client turns the relative URL
       // into the full GitHub Pages URL before sending it.
       redirectUri: "index.html",
-      iss: sandboxIss
+      iss: new URLSearchParams(location.search).get("iss") || sandboxIss
     }).catch(function (error) {
-      document.querySelector("h1").textContent = "Could not start sign-in";
-      document.getElementById("error").textContent = error.message || String(error);
+      document.getElementById("launch-status").textContent = "Sign-in could not start";
+      var node = document.getElementById("error");
+      node.textContent = "The SMART sandbox could not start sign-in. Check the issuer and redirect URI, then try again.";
+      node.hidden = false;
     });
   </script>
 </body>
