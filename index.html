@@ -12,6 +12,8 @@
   <script defer src="./core.js"></script>
   <script defer src="./patient-clarification.js"></script>
   <script defer src="./sharing.js"></script>
+  <script defer src="./wallet-card.js"></script>
+  <script defer src="./link-management.js"></script>
   <script defer src="./app.js"></script>
   <script defer src="./patient-share-ui.js"></script>
 </head>
@@ -41,7 +43,95 @@
       </section>
 
       <section id="sharing" class="panel"><div class="eyebrow">Report sharing</div><h2>Share your approved report</h2><p>Create a link to the report you approved. Keep the link private because anyone with it may be able to open the report.</p>
-        <p class="share-expiry-note">The link is configured to expire after 24 hours. Automatic expiry has not been verified. You can disable the link from this page during the current session.</p>
+        You can disable newly saved links after signing out and returning to this browser using your management passphrase.
+        <div class="addition-form">
+          <h3>Protect your emergency access</h3>
+          <p class="muted small">
+            Create a separate management passphrase so you can
+            disable this QR code after signing out.
+            Remember this passphrase.
+          </p>
+
+          <label>
+            Management passphrase
+            <input id="new-management-passphrase"
+                   type="password"
+                   minlength="12"
+                   autocomplete="new-password">
+          </label>
+
+          <label>
+            Confirm management passphrase
+            <input id="confirm-management-passphrase"
+                   type="password"
+                   minlength="12"
+                   autocomplete="new-password">
+          </label>
+
+          <p class="muted small">
+            Use at least 12 characters and keep the passphrase private.
+            Use the same passphrase for your future emergency cards.
+            Management is available on this browser and device only.
+          </p>
+        </div>
+
+        <details class="optional-controls" id="manage-emergency-access">
+          <summary>Manage previous emergency cards</summary>
+
+          <p>
+            Disable previously created QR codes if your card
+            is lost, stolen or outdated.
+          </p>
+
+          <label>
+            Management passphrase
+            <input id="management-passphrase"
+                   type="password"
+                   autocomplete="off">
+          </label>
+
+          <button id="unlock-management"
+                  class="button secondary"
+                  type="button">View saved cards</button>
+
+          <button id="lock-management"
+                  class="button secondary"
+                  type="button">Lock</button>
+
+          <p id="management-status"
+             class="muted small"
+             aria-live="polite"></p>
+
+          <div id="managed-links"></div>
+
+          <p class="muted small">
+            Disabling a link cannot erase reports that have
+            already been downloaded or printed.
+            Clearing browser data may permanently remove
+            your ability to manage previously created links.
+          </p>
+        </details>
+        <div class="addition-form">
+          <h3>Emergency access duration</h3>
+
+          <label for="share-validity">
+            How long would you like your emergency card to remain available?
+          </label>
+
+          <select id="share-validity">
+            <option value="1" selected>24 hours</option>
+            <option value="30">30 days</option>
+            <option value="60">60 days</option>
+            <option value="90">90 days</option>
+          </select>
+
+          <p class="muted small">
+            Longer access periods may increase privacy risks.
+            You can disable saved links earlier.
+            Extended hosting availability and automatic expiry
+            have not been fully verified.
+          </p>
+        </div>
         <button id="share" class="button primary" type="button" disabled>Create share link</button>
         <div class="share-status-block"><strong>Link status</strong><p id="share-status" class="muted" aria-live="polite">No share link created yet.</p></div>
         <label id="share-link-label" class="share-link" hidden>Share link<input id="share-link" readonly></label>
@@ -51,6 +141,24 @@
           <p id="copy-share-feedback" class="muted small" aria-live="polite"></p>
         </div>
         <div id="qr" class="qr" aria-label="QR code for the approved emergency report"></div>
+        <div id="wallet-controls" class="wallet-controls" hidden>
+          <div class="share-link-actions">
+            <button id="enlarge-qr" class="button secondary" type="button">Enlarge QR code</button>
+            <button id="print-wallet" class="button secondary" type="button">Print emergency wallet card</button>
+            <button id="save-wallet" class="button secondary" type="button">Save wallet card as image</button>
+          </div>
+          <p class="muted small">Your name and date of birth are visible on the wallet card without scanning. Anyone with a valid copy of your QR code may access your shared emergency health summary. Keep your card secure and disable the link if it is lost or compromised. You can manage newly saved links on this browser using your management passphrase.</p>
+          <p id="wallet-feedback" class="muted small" role="status"></p>
+          <div id="wallet-image-preview" hidden>
+            <img alt="Emergency wallet card preview">
+            <a class="button secondary">Save PNG</a>
+          </div>
+        </div>
+        <dialog id="qr-enlarged" class="qr-enlarged">
+          <button id="close-qr-enlarged" class="button secondary" type="button">Close</button>
+          <div id="qr-enlarged-image"></div>
+          <p>Scan this code with your camera.</p>
+        </dialog>
         <p id="share-help" class="fineprint" hidden>Show the QR code to your healthcare professional. They can scan it to open the read-only report without your sign-in.</p>
         <button id="revoke-share" class="button secondary" type="button" hidden>Disable this share link</button>
       </section>

@@ -72,10 +72,26 @@
     return /\bno known allerg(?:y|ies)\b|\bnkda\b|\bnka\b/.test(value) ? "Explicitly documented: no known allergies" : "Documented allergy or intolerance";
   }
   function conditionState(resource) {
-    var status = conceptText(resource && resource.clinicalStatus).toLowerCase();
-    if (status.indexOf("active") >= 0 || status.indexOf("recurrence") >= 0 || status.indexOf("relapse") >= 0) return "active";
-    if (status.indexOf("resolved") >= 0 || status.indexOf("remission") >= 0 || status.indexOf("inactive") >= 0) return "historical";
-    return "unclassified";
+    var status = resource && resource.clinicalStatus;
+    var coding = status && Array.isArray(status.coding) ? status.coding : [];
+    var codes = ["active", "recurrence", "relapse", "inactive", "remission", "resolved"];
+    var systems = [
+      "http://terminology.hl7.org/CodeSystem/condition-clinical",
+      "http://hl7.org/fhir/condition-clinical"
+    ];
+    if (!coding.length) return "unclassified";
+    var code = null;
+    for (var i = 0; i < coding.length; i++) {
+      var item = coding[i];
+      if (!item || (item.system && !systems.includes(item.system)) || !codes.includes(item.code)) return "unclassified";
+      if (code && code !== item.code) return "unclassified";
+      code = item.code;
+      var display = typeof item.display === "string" ? item.display.trim().toLowerCase() : "";
+      if (display && display !== code) return "unclassified";
+    }
+    var label = typeof status.text === "string" ? status.text.trim().toLowerCase() : "";
+    if (label && label !== code) return "unclassified";
+    return ["active", "recurrence", "relapse"].includes(code) ? "active" : "historical";
   }
   function encounterIsSignificant(encounter) {
     return !!encounterSignificance(encounter);

@@ -393,7 +393,8 @@
       (resource.reaction || []).forEach(function (reaction) { add((reaction.manifestation || []).map(Core.conceptText).filter(Boolean).join(", ")); });
     } else if (type === "Condition") {
       add(Core.conceptText(resource.code) || "Condition not recorded");
-      add(resource.clinicalStatus && "Status: " + Core.conceptText(resource.clinicalStatus));
+      add("Status: " + (Core.conceptText(resource.clinicalStatus) || "not recorded"));
+      if (Core.conditionState(resource) === "unclassified") add("Clinical status classification: uncertain");
       add(resource.onsetDateTime && "Onset: " + Core.dateLabel(resource.onsetDateTime));
     } else if (type === "MedicationRequest" || type === "MedicationStatement") {
       var medication = Core.medicationSummary(resource, "urn:uuid:patient");

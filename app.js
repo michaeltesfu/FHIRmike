@@ -12,6 +12,8 @@
   var previewError = "";
   var sharingBusy = false;
   var shareSession = null;
+  var managingLinks = false;
+var managementGeneration = 0;
   var authReturn = new URLSearchParams(location.search).has("code") || new URLSearchParams(location.search).has("error") || new URLSearchParams(location.search).has("state");
   var categories = [
     ["allergies", "AllergyIntolerance"], ["conditions", "Condition"], ["prescriptions", "MedicationRequest"],
@@ -273,7 +275,7 @@
     var active = records("conditions").filter(function (r) { return C.conditionState(r) === "active"; });
     var historical = records("conditions").filter(function (r) { return C.conditionState(r) === "historical"; });
     var unknown = records("conditions").filter(function (r) { return C.conditionState(r) === "unclassified"; });
-    function format(r) { return item(C.conceptText(r.code) || "Condition name not recorded", ["Status: " + (r.clinicalStatus ? C.conceptText(r.clinicalStatus) : "not recorded"), r.onsetDateTime && "Since " + C.dateLabel(r.onsetDateTime), sourceLine(r)].filter(Boolean)); }
+    function format(r) { return item(C.conceptText(r.code) || "Condition name not recorded", ["Status: " + (C.conceptText(r.clinicalStatus) || "not recorded"), C.conditionState(r) === "unclassified" && "Clinical status classification: uncertain", r.onsetDateTime && "Since " + C.dateLabel(r.onsetDateTime), sourceLine(r)].filter(Boolean)); }
     var main = active.length ? active.map(format).join("") : '<p class="empty">No conditions with an active status were returned.</p>';
     var past = historical.concat(unknown);
     if (historyOnly) return past.map(format).join("");
@@ -380,7 +382,23 @@
     }).join("") + '</div>';
   }
   function setupActions() {
-    document.getElementById("sign-out").addEventListener("click", function (event) { event.preventDefault(); sessionStorage.clear(); location.href = "./"; });
+    document.getElementById("sign-out").addEventListener("click", function (event) {
+      event.preventDefault();
+
+      if (sharingBusy || managingLinks) {
+        document.getElementById("share-status").textContent =
+          "Please wait for the current operation to finish.";
+        return;
+      }
+
+      lockSavedLinks();
+      clearCreationPassphrases();
+      shareSession = null;
+      clearCurrentShareDisplay();
+
+      sessionStorage.clear();
+      location.href = "./";
+    });
     document.getElementById("patient-additions").addEventListener("submit", function (event) {
       event.preventDefault();
       resetApproval("Your additions changed. Review the updated report and approve it again.");
@@ -405,11 +423,87 @@
       document.getElementById("share-status").textContent = "Report approved. Create a link when you are ready.";
     });
     document.getElementById("share").addEventListener("click", function () {
-      if (!approved || !S.approvalMatches(approvedSnapshot, previewBundle)) { resetApproval("The report changed after approval. Review and approve it again."); return; }
+      if (sharingBusy || managingLinks) return;
+
+      var statusNode = document.getElementById("share-status");
+
+      if (!approved || !S.approvalMatches(approvedSnapshot, previewBundle)) {
+        resetApproval("The report changed after approval. Review and approve it again.");
+        return;
+      }
+
+      if (shareSession && !shareSession.storageKey) {
+        statusNode.textContent =
+          "Disable the current unmanaged link before creating another.";
+        return;
+      }
+
+      var passphrase =
+        document.getElementById("new-management-passphrase").value;
+
+      var confirmation =
+        document.getElementById("confirm-management-passphrase").value;
+
+      if (passphrase.length < 12) {
+        statusNode.textContent =
+          "Use a management passphrase of at least 12 characters.";
+        return;
+      }
+
+      if (passphrase !== confirmation) {
+        statusNode.textContent =
+          "The management passphrases do not match.";
+        return;
+      }
+      var selectedDays = document.getElementById("share-validity").value;
+
+      if (!["1", "30", "60", "90"].includes(selectedDays)) {
+        statusNode.textContent = "Select a valid access duration.";
+        return;
+      }
+      confirmation = "";
+      clearCreationPassphrases();
+      lockSavedLinks();
+
       setSharingBusy(true);
-      Promise.resolve().then(createShare).catch(function (error) { document.getElementById("share-status").textContent = safeMessage(error); }).finally(function () { setSharingBusy(false); });
+      document.getElementById("share").disabled = true;
+
+      Promise.resolve()
+        .then(function () {
+          return createShare(passphrase, selectedDays);
+        })
+        .catch(function (error) {
+          statusNode.textContent = safeMessage(error);
+        })
+        .finally(function () {
+          passphrase = "";
+          setSharingBusy(false);
+
+          if (
+            !document.getElementById("share-link").value &&
+            approved &&
+            S.approvalMatches(approvedSnapshot, previewBundle) &&
+            (!shareSession || shareSession.storageKey)
+          ) {
+            document.getElementById("share").disabled = false;
+          }
+        });
     });
     document.getElementById("revoke-share").addEventListener("click", revokeShare);
+    document.getElementById("unlock-management")
+  .addEventListener("click", unlockSavedLinks);
+
+document.getElementById("lock-management")
+  .addEventListener("click", function () {
+    if (!managingLinks && !sharingBusy) {
+      lockSavedLinks();
+    }
+  });
+
+window.addEventListener("pagehide", function () {
+  lockSavedLinks();
+  clearCreationPassphrases();
+});
   }
   function resetApproval(message) {
     var approvalCheck = document.getElementById("approve-check");
@@ -433,75 +527,459 @@
   }
   document.addEventListener("DOMContentLoaded", setupActions);
 
-  function createShare() {
+  async function managementContext() {
+    if (!data || !data.patientId || !data.serverUrl) {
+      throw new Error("Patient context is unavailable.");
+    }
+
+    try {
+      var store = EmergencyLinkManagement.createStore(
+        window.localStorage,
+        window.crypto,
+        new URL("./", location.href).href
+      );
+
+      var scope = await store.scopeFor(
+        data.serverUrl,
+        data.patientId
+      );
+
+      return { store: store, scope: scope };
+    } catch (_) {
+      throw new Error(
+        "Saved-link management is unavailable in this browser."
+      );
+    }
+  }
+
+  function clearCreationPassphrases() {
+    document.getElementById("new-management-passphrase").value = "";
+    document.getElementById("confirm-management-passphrase").value = "";
+  }
+
+  function lockSavedLinks(message) {
+    managementGeneration++;
+
+    document.getElementById("management-passphrase").value = "";
+    document.getElementById("managed-links").replaceChildren();
+
+    document.getElementById("management-status").textContent =
+      message || "Enter your passphrase to view saved emergency cards.";
+  }
+
+  function clearCurrentShareDisplay() {
+    document.getElementById("share-link-label").hidden = true;
+    document.getElementById("share-link").value = "";
+    document.getElementById("share-help").hidden = true;
+    document.getElementById("share-link-actions").hidden = true;
+    document.getElementById("open-shared-report").removeAttribute("href");
+    document.getElementById("revoke-share").hidden = true;
+    document.getElementById("qr").textContent = "";
+
+    EmergencyWalletCard.clear();
+  }
+
+  async function createShare(passphrase, selectedDays) {
     var statusNode = document.getElementById("share-status");
     statusNode.textContent = "Building the approved FHIR document…";
-    if (!approved || !S.approvalMatches(approvedSnapshot, previewBundle)) throw new Error("Review and approve the current report before sharing.");
+
+    if (!approved || !S.approvalMatches(approvedSnapshot, previewBundle)) {
+      throw new Error("Review and approve the current report before sharing.");
+    }
+
     var bundle = JSON.parse(approvedSnapshot);
     var errors = S.validateDocumentBundle(bundle);
-    if (errors.length) throw new Error("The approved document failed its reference check and cannot be shared.");
-    var jose;
-    return import("https://cdn.jsdelivr.net/npm/jose@4.15.5/+esm").then(function (mod) {
-      jose = mod;
-      var keyBytes = crypto.getRandomValues(new Uint8Array(32));
-      var key = base64url(keyBytes);
-      return new jose.CompactEncrypt(new TextEncoder().encode(JSON.stringify(bundle))).setProtectedHeader({ alg: "dir", enc: "A256GCM", cty: "application/fhir+json" }).encrypt(keyBytes).then(function (jwe) { return { key: key, jwe: jwe }; });
-    }).then(function (encrypted) {
-      if (!approved || !S.approvalMatches(approvedSnapshot, previewBundle)) throw new Error("The approved report changed before sharing completed. Review it and approve again.");
-      statusNode.textContent = "Creating the encrypted link on the demonstration hosting service…";
-      var exp = Math.floor(Date.now() / 1000) + 86400;
-      return fetch("https://api.vaxx.link/api/shl", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ exp: exp }) }).then(function (response) {
-        if (!response.ok) throw new Error("The link hosting service could not create a link. Try again later.");
-        return response.json();
-      }).then(function (shl) {
-        if (!shl.id || !shl.managementToken) throw new Error("The hosting service returned an incomplete link response.");
-        shareSession = { id: shl.id, managementToken: shl.managementToken, exp: exp };
-        return fetch("https://api.vaxx.link/api/shl/" + encodeURIComponent(shl.id) + "/file", { method: "POST", headers: { "content-type": "application/fhir+json", authorization: "Bearer " + shl.managementToken }, body: encrypted.jwe }).then(function (response) {
-          if (!response.ok) return deleteShareSession().then(function () { throw new Error("The encrypted report could not be uploaded. No share link was kept."); });
-          var payload = { url: "https://api.vaxx.link/api/shl/" + shl.id, key: encrypted.key, exp: exp, label: "EmergencyReady medical summary", v: 1 };
-          var shlink = "shlink:/" + base64url(JSON.stringify(payload));
-          var viewer = new URL("./viewer.html", location.href).href + "#" + shlink;
-          document.getElementById("share-link-label").hidden = false;
-          document.getElementById("share-link").value = viewer;
-          document.getElementById("share-help").hidden = false;
-          document.getElementById("share").disabled = true;
-          document.getElementById("revoke-share").hidden = false;
-          return drawQr(viewer).then(function () { statusNode.textContent = "Encrypted report uploaded. This link expires " + new Date(exp * 1000).toLocaleString() + ". You can disable it sooner below."; });
+
+    if (errors.length) {
+      throw new Error(
+        "The approved document failed its reference check and cannot be shared."
+      );
+    }
+
+    var management = await managementContext();
+
+    var jose = await import(
+      "https://cdn.jsdelivr.net/npm/jose@4.15.5/+esm"
+    );
+
+    var keyBytes = crypto.getRandomValues(new Uint8Array(32));
+    var key = base64url(keyBytes);
+
+    var jwe = await new jose.CompactEncrypt(
+      new TextEncoder().encode(JSON.stringify(bundle))
+    )
+      .setProtectedHeader({
+        alg: "dir",
+        enc: "A256GCM",
+        cty: "application/fhir+json"
+      })
+      .encrypt(keyBytes);
+
+    if (!approved || !S.approvalMatches(approvedSnapshot, previewBundle)) {
+      throw new Error(
+        "The approved report changed before sharing completed."
+      );
+    }
+
+    statusNode.textContent =
+      "Creating the encrypted link on the demonstration hosting service…";
+
+      var exp = EmergencyLinkManagement.expiryForDays(
+        selectedDays,
+        Math.floor(Date.now() / 1000)
+      );
+
+    var response = await fetch(
+      "https://api.vaxx.link/api/shl",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ exp: exp })
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error("The hosting service could not create a link.");
+    }
+
+    var shl = await response.json();
+
+    if (
+      typeof shl.id !== "string" ||
+      !shl.id ||
+      typeof shl.managementToken !== "string" ||
+      !shl.managementToken
+    ) {
+      throw new Error("The hosting service returned an incomplete response.");
+    }
+
+    clearCurrentShareDisplay();
+
+    shareSession = {
+      id: shl.id,
+      managementToken: shl.managementToken,
+      exp: exp,
+      createdAt: Math.floor(Date.now() / 1000)
+    };
+
+    document.getElementById("revoke-share").hidden = false;
+
+    // Save the encrypted revocation record before uploading the report.
+    try {
+      shareSession.storageKey = await management.store.save(
+        management.scope,
+        shareSession,
+        passphrase
+      );
+    } catch (_) {
+      try {
+        await deleteShareSession();
+        clearCurrentShareDisplay();
+      } catch (_) {
+        throw new Error(
+          "Management storage failed. No clinical report was uploaded. " +
+          "Use Disable this share link to retry server cleanup."
+        );
+      }
+
+      throw new Error(
+        "The management record could not be saved. No report was uploaded."
+      );
+    } finally {
+      passphrase = "";
+    }
+
+    try {
+      var upload = await fetch(
+        "https://api.vaxx.link/api/shl/" +
+          encodeURIComponent(shl.id) + "/file",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/fhir+json",
+            authorization: "Bearer " + shl.managementToken
+          },
+          body: jwe
+        }
+      );
+
+      if (!upload.ok) {
+        throw new Error("Upload failed.");
+      }
+    } catch (_) {
+      var removed;
+
+      try {
+        removed = await deleteShareSession();
+        clearCurrentShareDisplay();
+      } catch (_) {
+        throw new Error(
+          "Report upload was not confirmed. The link may still exist. " +
+          "Disable it using the current or saved link-management controls."
+        );
+      }
+
+      throw new Error(
+        removed
+          ? "The report upload failed and the link was disabled."
+          : "The report upload failed and the link was disabled, " +
+            "but its saved management record could not be removed."
+      );
+    }
+
+    var payload = {
+      url: "https://api.vaxx.link/api/shl/" + shl.id,
+      key: key,
+      exp: exp,
+      label: "EmergencyReady medical summary",
+      v: 1
+    };
+
+    var shlink = "shlink:/" + base64url(JSON.stringify(payload));
+    var viewer = new URL("./viewer.html", location.href).href + "#" + shlink;
+
+    document.getElementById("share-link-label").hidden = false;
+    document.getElementById("share-link").value = viewer;
+    document.getElementById("share-help").hidden = false;
+    document.getElementById("share").disabled = true;
+    document.getElementById("revoke-share").hidden = false;
+
+    await drawQr(viewer, exp);
+
+    statusNode.textContent =
+      "Encrypted report uploaded. This link expires " +
+      new Date(exp * 1000).toLocaleString() +
+      ". You can disable it sooner below.";
+  }
+
+  async function unlockSavedLinks() {
+    if (sharingBusy || managingLinks) return;
+
+    var passphrase =
+      document.getElementById("management-passphrase").value;
+
+    var statusNode = document.getElementById("management-status");
+
+    if (passphrase.length < 12) {
+      statusNode.textContent = "Enter your management passphrase.";
+      return;
+    }
+
+    lockSavedLinks("Loading saved emergency cards…");
+
+    var generation = managementGeneration;
+    managingLinks = true;
+
+    try {
+      var management = await managementContext();
+
+      var result = await management.store.list(
+        management.scope,
+        passphrase
+      );
+
+      if (generation !== managementGeneration) return;
+
+      var container = document.getElementById("managed-links");
+
+      result.records.forEach(function (record) {
+        var card = document.createElement("div");
+        card.className = "record-status-item";
+
+        var title = document.createElement("strong");
+        title.textContent = "Emergency health card";
+
+        var created = document.createElement("p");
+        created.textContent =
+          "Created: " +
+          new Date(record.createdAt * 1000).toLocaleString();
+
+        var expiry = document.createElement("p");
+        expiry.textContent =
+          "Configured expiry: " +
+          new Date(record.exp * 1000).toLocaleString();
+
+        var status = document.createElement("p");
+        status.className = "muted small";
+        status.textContent =
+          "Saved for management. Current server availability not verified.";
+
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "button secondary";
+        button.textContent = "Disable this share link";
+
+        button.addEventListener("click", function () {
+          revokeSavedLink(record);
         });
+
+        card.append(title, created, expiry, status, button);
+        container.appendChild(card);
       });
-    });
+
+      if (!result.records.length && !result.locked) {
+        statusNode.textContent =
+          "No saved emergency cards were found for this patient in this browser.";
+      } else {
+        statusNode.textContent =
+          result.records.length + " saved card(s) unlocked." +
+          (result.locked
+            ? " " + result.locked +
+              " record(s) could not be unlocked. Check your passphrase."
+            : "");
+      }
+    } catch (_) {
+      if (generation === managementGeneration) {
+        statusNode.textContent =
+          "Saved emergency cards could not be retrieved.";
+      }
+    } finally {
+      passphrase = "";
+      managingLinks = false;
+    }
   }
-  function revokeShare() {
-    var statusNode = document.getElementById("share-status");
-    if (!shareSession) return;
-    statusNode.textContent = "Disabling the share link…";
-    deleteShareSession().then(function () {
-      document.getElementById("share-link-label").hidden = true;
-      document.getElementById("share-help").hidden = true;
-      document.getElementById("revoke-share").hidden = true;
-      document.getElementById("qr").textContent = "";
-      document.getElementById("approve-check").checked = false;
-      document.getElementById("approve").disabled = true;
-      document.getElementById("share").disabled = true;
-      approved = false;
-      statusNode.textContent = "The share link has been disabled.";
-      document.getElementById("approval-status").textContent = "Approve the report again before creating another link.";
-    }).catch(function () { statusNode.textContent = "The hosting service could not confirm that the link was disabled. Treat the link as active until its expiry."; });
-  }
-  function deleteShareSession() {
-    if (!shareSession) return Promise.resolve();
-    var current = shareSession;
-    return fetch("https://api.vaxx.link/api/shl/" + encodeURIComponent(current.id), { method: "DELETE", headers: { authorization: "Bearer " + current.managementToken } }).then(function (response) {
-      if (!response.ok) throw new Error("The hosting service did not confirm link revocation.");
+
+  async function deleteHostedLink(record) {
+    var response = await fetch(
+      "https://api.vaxx.link/api/shl/" +
+        encodeURIComponent(record.id),
+      {
+        method: "DELETE",
+        headers: {
+          authorization: "Bearer " + record.managementToken
+        }
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        "The hosting service did not confirm link revocation."
+      );
+    }
+
+    if (shareSession && shareSession.id === record.id) {
       shareSession = null;
-    });
+    }
+
+    if (record.storageKey) {
+      try {
+        var management = await managementContext();
+
+        management.store.remove(
+          management.scope,
+          record.storageKey
+        );
+      } catch (_) {
+        return false;
+      }
+    }
+
+    return true;
   }
-  function drawQr(text) {
+
+  function deleteShareSession() {
+    if (!shareSession) return Promise.resolve(true);
+
+    return deleteHostedLink(shareSession);
+  }
+
+  function finishCurrentRevocation(removed) {
+    clearCurrentShareDisplay();
+
+    document.getElementById("approve-check").checked = false;
+    document.getElementById("approve").disabled = true;
+    document.getElementById("share").disabled = true;
+
+    approved = false;
+    approvedSnapshot = "";
+
+    document.getElementById("share-status").textContent =
+      removed
+        ? "The share link has been disabled."
+        : "The share link has been disabled, but its saved management record could not be removed.";
+
+    document.getElementById("approval-status").textContent =
+      "Approve the report again before creating another link.";
+  }
+
+  async function revokeShare() {
+    if (!shareSession || sharingBusy || managingLinks) return;
+
+    if (!window.confirm(
+      "Disable this emergency QR code? Previously downloaded reports cannot be erased."
+    )) return;
+
+    managingLinks = true;
+
+    var statusNode = document.getElementById("share-status");
+    statusNode.textContent = "Disabling the share link…";
+
+    try {
+      var removed = await deleteShareSession();
+
+      finishCurrentRevocation(removed);
+
+      lockSavedLinks(
+        "Link disabled. Unlock again to view remaining saved cards."
+      );
+    } catch (_) {
+      statusNode.textContent =
+        "The hosting service could not confirm revocation. " +
+        "Treat this link as potentially active and retry.";
+    } finally {
+      managingLinks = false;
+    }
+  }
+
+  async function revokeSavedLink(record) {
+    if (sharingBusy || managingLinks) return;
+
+    if (!window.confirm(
+      "Disable this previously generated QR code? This cannot erase downloaded reports."
+    )) return;
+
+    managingLinks = true;
+
+    var statusNode = document.getElementById("management-status");
+    statusNode.textContent = "Disabling the saved share link…";
+
+    var isCurrent =
+      shareSession && shareSession.id === record.id;
+
+    try {
+      var removed = await deleteHostedLink(record);
+
+      if (isCurrent) {
+        finishCurrentRevocation(removed);
+      }
+
+
+      lockSavedLinks(
+        removed
+          ? "Emergency QR code disabled. Unlock again to view remaining cards."
+          : "The link was disabled, but its saved management record could not be removed."
+      );
+    } catch (_) {
+      statusNode.textContent =
+        "Revocation could not be confirmed. The management record " +
+        "has been retained so you can retry.";
+    } finally {
+      managingLinks = false;
+    }
+  }
+  function drawQr(text, expires) {
     var qr = document.getElementById("qr");
     qr.textContent = "";
+    EmergencyWalletCard.clear();
     if (!window.QRCode) return Promise.reject(new Error("The QR code library did not load. Your report link is available to copy."));
-    try { new QRCode(qr, { text: text, width: 250, height: 250, correctLevel: QRCode.CorrectLevel.M }); return Promise.resolve(); }
-    catch (error) { return Promise.reject(new Error("The QR code could not be created. You can copy the link instead.")); }
+    try {
+      var scratch = document.createElement("div");
+      var code = new QRCode(scratch, { text: text, width: 250, height: 250, correctLevel: QRCode.CorrectLevel.M });
+      EmergencyWalletCard.show(qr, code._oQRCode, new Date(expires * 1000), previewData && previewData.patient);
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(new Error("The QR code could not be created. You can copy the link instead."));
+    }
   }
   function base64url(value) { var bytes = typeof value === "string" ? new TextEncoder().encode(value) : value; var binary = ""; bytes.forEach(function (byte) { binary += String.fromCharCode(byte); }); return btoa(binary).replace(/=+$/g, "").replace(/\+/g, "-").replace(/\//g, "_"); }
   function escapeHtml(value) { return String(value == null ? "" : value).replace(/[&<>\"']/g, function (char) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[char]; }); }
