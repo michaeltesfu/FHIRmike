@@ -58,9 +58,11 @@
       card("Resolved or unclassified conditions", conditionList(resources, "history"), false),
       card("Source details, omissions and limitations", sourceContent(resources, composition), false, "recipient-source-details")
     ].join("");
+    var note = PatientClarification.fromComposition(composition);
+    var noteCard = PatientClarification.card(note, "recipient");
     var host = document.getElementById("viewer-content");
     host.innerHTML = '<section class="recipient-overview"><h2>Emergency overview</h2>' +
-      identity + overviewWarnings(composition) +
+      identity + overviewWarnings(composition) + noteCard +
       '<div class="recipient-overview-grid">' + overview + '</div></section>' +
       '<details class="recipient-additional"><summary>Additional medical information</summary><div>' + additional + '</div></details>';
     var detailsButton = host.querySelector(".recipient-warning-details");
@@ -180,6 +182,7 @@
     var seen = new Set();
     var groups = [];
     (composition.section || []).forEach(function (section) {
+      if (section.title === "Patient-provided information") return;
       var lines = [];
       if (section.emptyReason && section.emptyReason.coding && section.emptyReason.coding[0]) {
         lines.push(section.emptyReason.coding[0].display || "No information available");

@@ -191,15 +191,16 @@
       plainSection("Other retrieved encounters not included", compositionNarrative("Other retrieved encounters not included"), false),
       sectionCard("Previous procedures", procedureBody(), "procedures", false),
       sectionCard("Tests and results", investigationsBody(), "investigations", false),
-      sectionCard("Immunizations", listBody(records("immunizations"), function (r) { return item(C.conceptText(r.vaccineCode) || "Vaccine not recorded", [r.occurrenceDateTime && C.dateLabel(r.occurrenceDateTime), "Clinical record"].filter(Boolean)); }, "immunizations"), "immunizations", false),
-      plainSection("Patient-provided information", compositionNarrative("Patient-provided information"), false)
+      sectionCard("Immunizations", listBody(records("immunizations"), function (r) { return item(C.conceptText(r.vaccineCode) || "Vaccine not recorded", [r.occurrenceDateTime && C.dateLabel(r.occurrenceDateTime), "Clinical record"].filter(Boolean)); }, "immunizations"), "immunizations", false)
     ].join("");
     var sourceHost = document.getElementById("summary-source-details");
     if (sourceHost) sourceHost.innerHTML = sourceDetails;
     var target = document.getElementById(hostId);
     var identity = '<header class="patient-identity"><div class="eyebrow">Patient</div><h3>' + escapeHtml(C.displayName(patient)) + '</h3><p>' + escapeHtml(patient.birthDate ? "Date of birth: " + C.dateLabel(patient.birthDate) : "Date of birth not recorded") + (patient.gender ? ' · Gender: ' + escapeHtml(patient.gender) : '') + '</p></header>';
+    var note = PatientClarification.fromComposition(previewData.composition);
+    var noteCard = PatientClarification.card(note, "patient");
     target.innerHTML = identity + '<div id="readiness" aria-live="polite" hidden></div>' +
-      '<section class="patient-overview"><h3 class="patient-subheading">Emergency overview</h3><div class="patient-overview-grid">' + overview + '</div></section>' +
+      '<section class="patient-overview"><h3 class="patient-subheading">Emergency overview</h3>' + noteCard + '<div class="patient-overview-grid">' + overview + '</div></section>' +
       '<details class="patient-additional"><summary>Additional medical information</summary><div>' + additional + '</div></details>';
     if (recipient) target.querySelectorAll("input,textarea,button").forEach(function (node) { node.disabled = true; });
   }

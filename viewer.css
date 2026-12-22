@@ -135,3 +135,14 @@
     padding: 14px;
   }
 }
+
+.recipient-patient-note {
+  margin-top: 18px;
+  border: 2px solid #78a79a;
+  background: #f0f7f4;
+}
+
+.patient-reported-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

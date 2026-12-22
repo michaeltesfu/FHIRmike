@@ -137,13 +137,25 @@
         note.textContent =
           (summary ? summaryNote : detailedNote) + permanent;
   
-        main.appendChild(note);
-  
         // Copy the clinical overview without changing the live viewer.
-  
         const overviewCopy = doc.createElement("section");
-  
+        const identity = Array.from(overview.children).find(child =>
+          child.matches(".recipient-identity")
+        );
+        const patientNote = Array.from(overview.children).find(child =>
+          child.matches(".recipient-patient-note")
+        );
+        const patientText = patientNote &&
+          patientNote.querySelector(".patient-reported-text")?.textContent;
+
+        if (identity) appendCopy(overviewCopy, identity, doc);
+        if (patientText && patientText.trim()) {
+          appendCopy(overviewCopy, patientNote, doc);
+        }
+        overviewCopy.appendChild(note);
+
         Array.from(overview.children).forEach(child => {
+          if (child === identity || child === patientNote) return;
           if (child.matches(".recipient-overview-grid")) {
             Array.from(child.children).forEach(s => {
               if (s.matches(".recipient-section")) {
@@ -170,13 +182,17 @@
             main.appendChild(formatSection(s, doc))
           );
   
-        main.appendChild(sourceNotes(source, doc, summary));
+        const sourceNotesCopy = sourceNotes(source, doc, summary);
+        omitRepeatedPatientClarification(sourceNotesCopy, patientText);
+        main.appendChild(sourceNotesCopy);
         main.appendChild(copyContent(disclaimer, doc));
         doc.body.appendChild(main);
 
   // Include expanded source documentation in the detailed report.
 if (!summary) {
-  main.appendChild(makeAppendix(source, content, doc));
+  const appendix = makeAppendix(source, content, doc);
+  omitRepeatedPatientClarification(appendix, patientText);
+  main.appendChild(appendix);
 }
 
 // Open the print and PDF-saving dialog.
@@ -994,6 +1010,27 @@ print.addEventListener("click", function () {
       return appendix;
     }
   
+    // The approved clarification is already printed in the overview. Keep
+    // other text in the source narrative, including any contact information.
+    function omitRepeatedPatientClarification(root, patientText) {
+      if (!patientText || !patientText.trim()) return;
+      const repeated =
+        "Patient-provided flag or clarification (not clinician-verified; clinical record unchanged): " +
+        patientText;
+
+      Array.from(root.querySelectorAll("article.clinical-item")).forEach(record => {
+        if (recordTitle(record) !== "Patient-provided information") return;
+        Array.from(record.querySelectorAll(":scope > p")).forEach(paragraph => {
+          const text = paragraph.textContent;
+          if (!text.includes(repeated)) return;
+          const remaining = text.replace(repeated, "").trim();
+          if (remaining) paragraph.textContent = remaining;
+          else paragraph.remove();
+        });
+        if (!record.querySelector(":scope > p")) record.remove();
+      });
+    }
+
     // Copy permitted report elements without copying link targets,
     // arbitrary HTML attributes, scripts or interactive controls.
   
@@ -1015,6 +1052,8 @@ print.addEventListener("click", function () {
       "clinical-item",
       "recipient-identity",
       "recipient-section",
+      "recipient-patient-note",
+      "patient-reported-text",
       "recipient-warning",
       "recipient-section-notice",
       "disclaimer",
@@ -1140,6 +1179,19 @@ print.addEventListener("click", function () {
         margin: 2pt 0;
       }
   
+      .recipient-patient-note {
+        border: 1px solid #adc9c2;
+        padding: 6pt;
+        margin: 4pt 0;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+
+      .patient-reported-text {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
       .recipient-warning,
       .recipient-section-notice {
         color: #684b1e;
